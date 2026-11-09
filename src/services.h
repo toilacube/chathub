@@ -9,12 +9,15 @@
 #include <functional>
 #include <memory>
 
-// What the page title says about unread messages: a number when the service
-// shows one ("(3) WhatsApp"), or only a dot when it marks unread without a
-// count ("• Discord").
+#include <optional>
+
+// Unread messages in a service: a number when it gives one, or only a dot
+// when it marks unread without a count. "more" means the count is a floor,
+// as in Zalo's "5+".
 struct UnreadState {
     int count = 0;
     bool attention = false;
+    bool more = false;
     bool operator==(const UnreadState &other) const = default;
 };
 
@@ -27,6 +30,11 @@ class ServiceModel : public QAbstractListModel {
     Q_PROPERTY(int totalUnread READ totalUnread NOTIFY totalUnreadChanged)
     Q_PROPERTY(bool doNotDisturb READ doNotDisturb WRITE setDoNotDisturb NOTIFY doNotDisturbChanged)
     Q_PROPERTY(bool lightMode READ lightMode WRITE setLightMode NOTIFY lightModeChanged)
+    // Split view: the services in the left and right panes, both -1 when the
+    // window shows one service. The current service is always one of them.
+    Q_PROPERTY(int splitLeft READ splitLeft NOTIFY splitChanged)
+    Q_PROPERTY(int splitRight READ splitRight NOTIFY splitChanged)
+    Q_PROPERTY(double splitRatio READ splitRatio WRITE setSplitRatio NOTIFY splitRatioChanged)
     Q_PROPERTY(QString userAgent READ userAgent CONSTANT)
     Q_PROPERTY(QString chromeVersion READ chromeVersion CONSTANT)
     Q_PROPERTY(int hibernateMinutes READ hibernateMinutes CONSTANT)
@@ -47,6 +55,7 @@ public:
         AttentionRole,
         ZoomRole,
         IconRole,
+        BadgeTextRole,
     };
 
     struct Spec {
@@ -61,6 +70,10 @@ public:
 
     static QVector<Spec> catalog();
     static UnreadState parseTitle(const QString &title);
+    // What a page reported for its app icon badge: a count, "N+", or "flag"
+    // for a dot without a count.
+    static std::optional<UnreadState> parseBadge(const QString &value);
+    static QString badgeText(const UnreadState &state);
     // The Chrome major version to report: the engine's own, moved forward one
     // release every four weeks since it shipped, so sites that refuse old
     // browsers keep working between Qt updates.
@@ -78,6 +91,10 @@ public:
     void setDoNotDisturb(bool on);
     bool lightMode() const { return m_lightMode; }
     void setLightMode(bool on);
+    int splitLeft() const { return m_splitLeft; }
+    int splitRight() const { return m_splitRight; }
+    double splitRatio() const { return m_splitRatio; }
+    void setSplitRatio(double ratio);
     QString userAgent() const { return m_userAgent; }
     QString chromeVersion() const;
     int hibernateMinutes() const { return int(m_hibernateAfterMs / 60000); }
@@ -88,6 +105,9 @@ public:
     Q_INVOKABLE void setHibernate(int row, bool on);
     Q_INVOKABLE void setZoom(int row, double zoom);
     Q_INVOKABLE void reportTitle(int row, const QString &title);
+    // The count the page gives its app icon. Once a service reports one, it
+    // wins over the title, which is only a guess.
+    Q_INVOKABLE void reportBadge(int row, const QString &value);
     Q_INVOKABLE void setIcon(int row, const QUrl &icon);
     Q_INVOKABLE void sleep(int row);
     Q_INVOKABLE void step(int delta);
@@ -95,6 +115,13 @@ public:
     Q_INVOKABLE bool keepsInside(int row, const QUrl &url) const;
     // The nth service shown in the sidebar (skipping disabled ones), for Ctrl+1..9.
     Q_INVOKABLE int enabledAt(int position) const;
+    // Shows the service beside the current one; it becomes current.
+    Q_INVOKABLE void openSplit(int row);
+    Q_INVOKABLE void closeSplit();
+    // Splits with the service used before the current one, or closes the split.
+    Q_INVOKABLE void toggleSplit();
+    // On screen: the current service, or the other pane of a split.
+    Q_INVOKABLE bool isShown(int row) const;
     // Whether a notification from this service should reach the desktop.
     Q_INVOKABLE bool shouldNotify(int row, bool windowActive) const;
 
@@ -109,6 +136,8 @@ signals:
     void totalUnreadChanged();
     void doNotDisturbChanged();
     void lightModeChanged();
+    void splitChanged();
+    void splitRatioChanged();
 
 private:
     struct Service {
@@ -120,6 +149,8 @@ private:
         bool sleeping = false;
         double zoom = 1.0;
         UnreadState unread;
+        UnreadState fromTitle;
+        std::optional<UnreadState> fromBadge;
         QUrl icon;
         qint64 lastSeenMs = 0;
     };
@@ -128,11 +159,17 @@ private:
     void changed(int row, const QList<int> &roles);
     void save(int row, const QString &key, const QVariant &value);
     void ensureCurrentEnabled();
+    void updateUnread(int row);
+    void setSplit(int left, int right);
 
     std::unique_ptr<QSettings> m_settings;
     QVector<Service> m_services;
     QString m_userAgent;
     int m_current = 0;
+    int m_previous = -1;
+    int m_splitLeft = -1;
+    int m_splitRight = -1;
+    double m_splitRatio = 0.5;
     bool m_doNotDisturb = false;
     bool m_lightMode = false;
     qint64 m_hibernateAfterMs = 15 * 60 * 1000;

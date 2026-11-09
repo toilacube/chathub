@@ -50,6 +50,14 @@ ServiceModel::ServiceModel(const QString &settingsPath, const QString &userAgent
     if (m_current < 0)
         m_current = 0;
     ensureCurrentEnabled();
+    m_splitRatio = qBound(0.2, m_settings->value("splitRatio", 0.5).toDouble(), 0.8);
+    const int left = indexOf(m_settings->value("splitLeft").toString());
+    const int right = indexOf(m_settings->value("splitRight").toString());
+    if (left >= 0 && right >= 0 && left != right && m_services.at(left).enabled && m_services.at(right).enabled
+        && (m_current == left || m_current == right)) {
+        m_splitLeft = left;
+        m_splitRight = right;
+    }
 
     const qint64 now = m_clock();
     for (Service &service : m_services)
@@ -60,18 +68,41 @@ ServiceModel::ServiceModel(const QString &settingsPath, const QString &userAgent
     m_hibernateTimer.start();
 }
 
-// Counts in parentheses are what WhatsApp, Messenger, Discord, Zalo and
-// Telegram put in their titles. Slack and Discord mark unread without a count
-// by starting the title with "*", "!" or a bullet.
+// Discord puts its count in parentheses ("(3) Discord") and marks unread
+// without a count with a leading bullet; Slack writes "general - dsAI -
+// 3 new items - Slack". Services that report an app badge don't need this.
 UnreadState ServiceModel::parseTitle(const QString &title) {
     static const QRegularExpression counted(R"(\((\d+)\+?\))");
+    static const QRegularExpression slack(R"( - (\d+) new items? - )");
     static const QRegularExpression marked(R"(^\s*[•●*!])");
     UnreadState state;
-    const auto match = counted.match(title);
+    auto match = counted.match(title);
+    if (!match.hasMatch())
+        match = slack.match(title);
     if (match.hasMatch())
         state.count = match.captured(1).toInt();
     state.attention = state.count > 0 || marked.match(title).hasMatch();
     return state;
+}
+
+std::optional<UnreadState> ServiceModel::parseBadge(const QString &value) {
+    static const QRegularExpression number(R"(^(\d{1,7})(\+?)$)");
+    const QString trimmed = value.trimmed();
+    if (trimmed == "flag")
+        return UnreadState{0, true, false};
+    const auto match = number.match(trimmed);
+    if (!match.hasMatch())
+        return std::nullopt;
+    const int count = match.captured(1).toInt();
+    return UnreadState{count, count > 0, count > 0 && !match.captured(2).isEmpty()};
+}
+
+QString ServiceModel::badgeText(const UnreadState &state) {
+    if (!state.attention || state.count <= 0)
+        return {};  // Nothing, or a dot.
+    if (state.count > 99)
+        return "99+";
+    return state.more ? QString("%1+").arg(state.count) : QString::number(state.count);
 }
 
 int ServiceModel::reportedChromeMajor(const QString &qtUserAgent, const QDate &today) {
@@ -127,6 +158,7 @@ QVariant ServiceModel::data(const QModelIndex &index, int role) const {
     case AttentionRole: return s.unread.attention;
     case ZoomRole: return s.zoom;
     case IconRole: return s.icon;
+    case BadgeTextRole: return badgeText(s.unread);
     }
     return {};
 }
@@ -147,6 +179,7 @@ QHash<int, QByteArray> ServiceModel::roleNames() const {
         {AttentionRole, "attention"},
         {ZoomRole, "zoom"},
         {IconRole, "icon"},
+        {BadgeTextRole, "badgeText"},
     };
 }
 
@@ -173,6 +206,14 @@ void ServiceModel::setCurrent(int row) {
     }
     if (row == m_current)
         return;
+    // In a split, a service not on screen takes the place of the current one.
+    if (m_splitLeft >= 0 && !isShown(row)) {
+        if (m_splitLeft == m_current)
+            setSplit(row, m_splitRight);
+        else
+            setSplit(m_splitLeft, row);
+    }
+    m_previous = m_current;
     m_current = row;
     m_settings->setValue("current", service.spec.id);
     m_settings->sync();
@@ -211,12 +252,19 @@ void ServiceModel::setEnabled(int row, bool on) {
     // Keep at least one service, or the window has nothing to show.
     if (!on && enabledAt(1) < 0)
         return;
+    if (!on && m_splitLeft >= 0 && isShown(row)) {
+        const int other = row == m_splitLeft ? m_splitRight : m_splitLeft;
+        closeSplit();
+        setCurrent(other);
+    }
     Service &service = m_services[row];
     service.enabled = on;
     service.sleeping = false;
     service.unread = {};
+    service.fromTitle = {};
+    service.fromBadge.reset();
     save(row, "enabled", on);
-    changed(row, {EnabledRole, SleepingRole, UnreadRole, AttentionRole});
+    changed(row, {EnabledRole, SleepingRole, UnreadRole, AttentionRole, BadgeTextRole});
     emit totalUnreadChanged();
     if (on)
         setCurrent(row);
@@ -264,11 +312,27 @@ void ServiceModel::setZoom(int row, double zoom) {
 void ServiceModel::reportTitle(int row, const QString &title) {
     if (!valid(row) || m_services.at(row).sleeping)
         return;
-    const UnreadState state = parseTitle(title);
-    if (state == m_services.at(row).unread)
+    m_services[row].fromTitle = parseTitle(title);
+    updateUnread(row);
+}
+
+void ServiceModel::reportBadge(int row, const QString &value) {
+    if (!valid(row) || m_services.at(row).sleeping)
         return;
-    m_services[row].unread = state;
-    changed(row, {UnreadRole, AttentionRole});
+    const auto state = parseBadge(value);
+    if (!state)
+        return;
+    m_services[row].fromBadge = state;
+    updateUnread(row);
+}
+
+void ServiceModel::updateUnread(int row) {
+    Service &service = m_services[row];
+    const UnreadState state = service.fromBadge.value_or(service.fromTitle);
+    if (state == service.unread)
+        return;
+    service.unread = state;
+    changed(row, {UnreadRole, AttentionRole, BadgeTextRole});
     emit totalUnreadChanged();
 }
 
@@ -282,7 +346,7 @@ void ServiceModel::setIcon(int row, const QUrl &icon) {
 }
 
 void ServiceModel::sleep(int row) {
-    if (!valid(row) || row == m_current || m_services.at(row).sleeping || !m_services.at(row).enabled)
+    if (!valid(row) || isShown(row) || m_services.at(row).sleeping || !m_services.at(row).enabled)
         return;
     m_services[row].sleeping = true;
     changed(row, {SleepingRole});
@@ -292,7 +356,8 @@ void ServiceModel::step(int delta) {
     const int count = int(m_services.size());
     for (int i = 1; i <= count; ++i) {
         const int row = ((m_current + delta * i) % count + count) % count;
-        if (m_services.at(row).enabled) {
+        // In a split, stepping changes the current pane and skips the other.
+        if (m_services.at(row).enabled && (row == m_current || !isShown(row))) {
             setCurrent(row);
             return;
         }
@@ -335,13 +400,13 @@ bool ServiceModel::shouldNotify(int row, bool windowActive) const {
     if (!service.enabled || !service.notifications)
         return false;
     // The message is already on screen.
-    return !(windowActive && row == m_current);
+    return !(windowActive && isShown(row));
 }
 
 void ServiceModel::checkHibernation(qint64 nowMs) {
     for (int row = 0; row < m_services.size(); ++row) {
         const Service &s = m_services.at(row);
-        if (s.enabled && s.hibernate && !s.sleeping && row != m_current
+        if (s.enabled && s.hibernate && !s.sleeping && !isShown(row)
             && nowMs - s.lastSeenMs >= m_hibernateAfterMs)
             sleep(row);
     }
@@ -353,4 +418,63 @@ void ServiceModel::ensureCurrentEnabled() {
     const int first = enabledAt(0);
     if (first >= 0)
         setCurrent(first);
+}
+
+bool ServiceModel::isShown(int row) const {
+    return valid(row) && (row == m_current || row == m_splitLeft || row == m_splitRight);
+}
+
+void ServiceModel::setSplit(int left, int right) {
+    if (left == m_splitLeft && right == m_splitRight)
+        return;
+    m_splitLeft = left;
+    m_splitRight = right;
+    const auto id = [this](int row) { return valid(row) ? m_services.at(row).spec.id : QString(); };
+    m_settings->setValue("splitLeft", id(left));
+    m_settings->setValue("splitRight", id(right));
+    m_settings->sync();
+    emit splitChanged();
+}
+
+void ServiceModel::openSplit(int row) {
+    if (!valid(row) || !m_services.at(row).enabled || row == m_current)
+        return;
+    if (m_splitLeft < 0)
+        setSplit(m_current, row);
+    else if (!isShown(row))
+        // Replace the pane that isn't current, keeping the current one.
+        setSplit(m_splitLeft == m_current ? m_current : row, m_splitLeft == m_current ? row : m_current);
+    setCurrent(row);
+}
+
+void ServiceModel::closeSplit() {
+    setSplit(-1, -1);
+}
+
+void ServiceModel::toggleSplit() {
+    if (m_splitLeft >= 0) {
+        closeSplit();
+        return;
+    }
+    if (valid(m_previous) && m_previous != m_current && m_services.at(m_previous).enabled) {
+        openSplit(m_previous);
+        return;
+    }
+    const int count = int(m_services.size());
+    for (int i = 1; i < count; ++i) {
+        const int row = (m_current + i) % count;
+        if (m_services.at(row).enabled) {
+            openSplit(row);
+            return;
+        }
+    }
+}
+
+void ServiceModel::setSplitRatio(double ratio) {
+    ratio = qBound(0.2, ratio, 0.8);
+    if (qFuzzyCompare(ratio, m_splitRatio))
+        return;
+    m_splitRatio = ratio;
+    m_settings->setValue("splitRatio", ratio);
+    emit splitRatioChanged();
 }

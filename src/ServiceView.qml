@@ -17,6 +17,7 @@ Item {
     signal fullScreenChanged(bool on)
 
     readonly property bool isCurrent: services.current === index
+    onIsCurrentChanged: if (isCurrent && loader.item) loader.item.view.forceActiveFocus()
     property var popupComponent: Qt.createComponent("PopupWindow.qml")
 
     function reload() {
@@ -71,6 +72,14 @@ Item {
                 profile.downloadPath = downloadDirectory
                 page.profile = profile
                 web.profile = profile
+                // Hears the unread count the page gives its app icon.
+                const badge = WebEngine.script()
+                badge.name = "chatdock-badge"
+                badge.sourceUrl = "qrc:/inject/badge.js"
+                badge.injectionPoint = WebEngineScript.DocumentCreation
+                badge.worldId = WebEngineScript.MainWorld
+                badge.runsOnSubFrames = false
+                web.userScripts.insert(badge)
                 web.url = root.model.url
             }
 
@@ -139,6 +148,13 @@ Item {
                 settings.pdfViewerEnabled: true
 
                 onTitleChanged: services.reportTitle(root.index, title)
+                // In split view, clicking into a pane makes its service the
+                // current one, which shortcuts act on.
+                onActiveFocusChanged: if (activeFocus && !root.isCurrent) services.current = root.index
+                onJavaScriptConsoleMessage: function(level, message) {
+                    if (message.startsWith("chatdock:badge:"))
+                        services.reportBadge(root.index, message.slice(15))
+                }
                 onIconChanged: services.setIcon(root.index, icon)
 
                 // Sites reset the zoom on a fresh page; put the saved one back.

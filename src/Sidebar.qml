@@ -5,7 +5,8 @@ import QtQuick.Layouts
 import Chatdock
 
 // The column of services on the left: one button each with its unread
-// badge, and light or dark, do-not-disturb and settings at the bottom.
+// badge, and split view, light or dark, do-not-disturb and settings at the
+// bottom.
 Rectangle {
     id: sidebar
 
@@ -31,6 +32,14 @@ Rectangle {
         }
 
         Item { Layout.fillHeight: true }
+
+        SidebarIconButton {
+            Layout.alignment: Qt.AlignHCenter
+            source: "qrc:/icons/split.svg"
+            highlighted: services.splitLeft >= 0
+            tip: services.splitLeft >= 0 ? qsTr("Close split view (Ctrl+\\)") : qsTr("Split view (Ctrl+\\)")
+            onClicked: services.toggleSplit()
+        }
 
         SidebarIconButton {
             Layout.alignment: Qt.AlignHCenter
@@ -68,8 +77,9 @@ Rectangle {
         icon.source: source
         icon.width: 20
         icon.height: 20
-        icon.color: source.toString().endsWith("bell-off.svg") ? Colors.badge : Colors.icon
-        opacity: hovered ? 1 : 0.8
+        icon.color: source.toString().endsWith("bell-off.svg") ? Colors.badge
+                  : highlighted ? theme.accent : Colors.icon
+        opacity: hovered || highlighted ? 1 : 0.8
         Material.roundedScale: theme.radius
         ToolTip.visible: hovered
         ToolTip.delay: 400
@@ -82,6 +92,8 @@ Rectangle {
         required property int index
         required property var model
         readonly property bool active: services.current === index
+        // The other pane of a split view.
+        readonly property bool beside: !active && (index === services.splitLeft || index === services.splitRight)
 
         signal reloadRequested(int row)
 
@@ -89,14 +101,16 @@ Rectangle {
         implicitWidth: 64
         implicitHeight: model.enabled ? 52 : 0
 
-        // Which service is showing: a bar in the accent on the edge.
+        // Which service is showing: a bar in the accent on the edge, fainter
+        // for the other pane of a split.
         Rectangle {
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             width: 3
-            height: button.active ? 32 : (mouse.containsMouse ? 16 : 0)
+            height: button.active || button.beside ? 32 : (mouse.containsMouse ? 16 : 0)
             radius: 1.5
             color: theme.accent
+            opacity: button.beside ? 0.45 : 1
             Behavior on height { NumberAnimation { duration: 120 } }
         }
 
@@ -106,7 +120,7 @@ Rectangle {
             width: 40
             height: 40
             radius: Math.min(10, Math.max(theme.radius, 6))
-            color: favicon.status === Image.Ready ? (button.active ? Colors.surfaceActive : Colors.surface) : button.model.color
+            color: favicon.status === Image.Ready ? (button.active || button.beside ? Colors.surfaceActive : Colors.surface) : button.model.color
             opacity: button.model.sleeping ? 0.45 : 1
 
             Image {
@@ -148,10 +162,11 @@ Rectangle {
             y: tile.y + tile.height - 9
         }
 
-        // Unread: the count when the service gives one, a dot otherwise.
+        // Unread: the count when the service gives one (up to 99+), a red dot
+        // otherwise.
         Rectangle {
             visible: button.model.attention
-            readonly property bool counted: button.model.unread > 0
+            readonly property bool counted: button.model.badgeText !== ""
             x: tile.x + tile.width - width + 6
             y: tile.y - 5
             height: counted ? 18 : 10
@@ -165,7 +180,7 @@ Rectangle {
                 id: countLabel
                 anchors.centerIn: parent
                 visible: parent.counted
-                text: button.model.unread > 99 ? "99+" : button.model.unread
+                text: button.model.badgeText
                 color: "white"
                 font.pixelSize: 10
                 font.bold: true
@@ -180,6 +195,8 @@ Rectangle {
             onClicked: function(event) {
                 if (event.button === Qt.RightButton)
                     menu.popup()
+                else if (event.modifiers & Qt.ControlModifier)
+                    services.openSplit(button.index)
                 else
                     services.current = button.index
             }
@@ -206,6 +223,17 @@ Rectangle {
             MenuItem {
                 text: qsTr("Reload")
                 onTriggered: button.reloadRequested(button.index)
+            }
+            MenuItem {
+                text: qsTr("Open beside (Ctrl+click)")
+                enabled: !button.active && !button.beside
+                onTriggered: services.openSplit(button.index)
+            }
+            MenuItem {
+                text: qsTr("Close split view")
+                visible: services.splitLeft >= 0
+                height: visible ? implicitHeight : 0
+                onTriggered: services.closeSplit()
             }
             MenuSeparator {}
             MenuItem {

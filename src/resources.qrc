@@ -13,6 +13,8 @@
         <file alias="icons/moon.svg">icons/moon.svg</file>
         <file alias="icons/moon-outline.svg">icons/moon-outline.svg</file>
         <file alias="icons/sun.svg">icons/sun.svg</file>
+        <file alias="icons/split.svg">icons/split.svg</file>
         <file alias="i18n/vi.json">i18n/vi.json</file>
+        <file alias="inject/badge.js">inject/badge.js</file>
     </qresource>
 </RCC>

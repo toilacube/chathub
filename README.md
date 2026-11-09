@@ -11,7 +11,14 @@ the app itself is a few hundred kilobytes and no browser is bundled.
 - Desktop notifications go through mako; clicking one opens that service.
   Notifications and sound can be turned off per service, or all at once with
   do not disturb.
-- Unread counts show on the sidebar and in the window title.
+- Unread counts show as a red badge on the sidebar (up to 99+) and in the
+  window title. They are the services' own numbers: Telegram, WhatsApp and
+  Messenger report the count for their app icon, Zalo for its desktop app,
+  and Slack and Discord put it in their titles.
+- Split view shows two chats side by side: `Ctrl+\`, the split button on
+  the sidebar, or Ctrl+click a service. Drag the divider to share the width
+  (double-click resets it); clicking into a pane makes it the one shortcuts
+  act on.
 - A crashed service reloads by itself without touching the others.
 - Services you rarely use can sleep after 15 minutes out of sight to free
   their memory (off by default, since a sleeping service gets no messages),
@@ -45,6 +52,7 @@ Every shortcut uses Ctrl, so typing in a chat never triggers one.
 | --- | --- |
 | `Ctrl+1` … `Ctrl+9` | Open a service |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous service |
+| `Ctrl+\` / Ctrl+click | Split view |
 | `Ctrl+R` | Reload the service |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset (saved per service) |
 | `Ctrl+Shift+D` | Do not disturb |
@@ -54,7 +62,8 @@ Every shortcut uses Ctrl, so typing in a chat never triggers one.
 | `Ctrl+Q` | Quit |
 | `F1` | Show the shortcuts |
 
-Right-click a service in the sidebar to reload it, toggle its notifications,
+Right-click a service in the sidebar to reload it, open it beside the current
+one, toggle its notifications,
 sound or sleeping, put it to sleep now, or turn it off.
 
 ## Develop

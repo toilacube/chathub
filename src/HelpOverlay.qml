@@ -25,6 +25,7 @@ Popup {
     readonly property var shortcuts: [
         ["Ctrl+1 … Ctrl+9", qsTr("Open a service")],
         ["Ctrl+Tab / Ctrl+Shift+Tab", qsTr("Next / previous service")],
+        ["Ctrl+\\ · Ctrl+click", qsTr("Split view")],
         ["Ctrl+R", qsTr("Reload the service")],
         ["Ctrl+= / Ctrl+- / Ctrl+0", qsTr("Zoom in / out / reset")],
         ["Ctrl+Shift+D", qsTr("Do not disturb")],

@@ -60,6 +60,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+,"; context: Qt.ApplicationShortcut; onActivated: settings.open() }
     Shortcut { sequence: "Ctrl+Shift+D"; context: Qt.ApplicationShortcut; onActivated: services.doNotDisturb = !services.doNotDisturb }
     Shortcut { sequence: "Ctrl+Shift+L"; context: Qt.ApplicationShortcut; onActivated: services.lightMode = !services.lightMode }
+    Shortcut { sequence: "Ctrl+\\"; context: Qt.ApplicationShortcut; onActivated: services.toggleSplit() }
     Shortcut { sequences: ["Ctrl+Tab", "Ctrl+PgDown"]; context: Qt.ApplicationShortcut; onActivated: services.step(1) }
     Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab", "Ctrl+PgUp"]; context: Qt.ApplicationShortcut; onActivated: services.step(-1) }
     Shortcut { sequences: ["Ctrl+R", "F5"]; context: Qt.ApplicationShortcut; onActivated: win.currentView().reload() }
@@ -101,19 +102,77 @@ ApplicationWindow {
                 onReloadRequested: row => views.itemAt(row).reload()
             }
 
-            StackLayout {
+            // One service, or two side by side in split view. Every view
+            // stays loaded; the ones not on screen are only hidden.
+            Item {
+                id: content
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                currentIndex: services.current
+
+                readonly property bool split: services.splitLeft >= 0 && fullScreenRow < 0
+                readonly property int dividerWidth: 6
+                readonly property int leftWidth: Math.round((width - dividerWidth) * services.splitRatio)
+                // A video or call gone full screen takes the whole window.
+                property int fullScreenRow: -1
 
                 Repeater {
                     id: views
                     model: services
 
                     delegate: ServiceView {
+                        id: view
+                        readonly property bool onLeft: content.split && index === services.splitLeft
+                        readonly property bool onRight: content.split && index === services.splitRight
+
+                        visible: content.fullScreenRow >= 0 ? content.fullScreenRow === index
+                               : content.split ? onLeft || onRight
+                               : services.current === index
+                        x: onRight ? content.leftWidth + content.dividerWidth : 0
+                        width: onLeft ? content.leftWidth
+                             : onRight ? content.width - content.leftWidth - content.dividerWidth
+                             : content.width
+                        height: content.height
                         windowActive: win.active
-                        onFullScreenChanged: on => on ? win.showFullScreen() : win.showNormal()
+                        onFullScreenChanged: on => {
+                            content.fullScreenRow = on ? index : -1
+                            on ? win.showFullScreen() : win.showNormal()
+                        }
                     }
+                }
+
+                // Drag to share the width between the two panes.
+                Rectangle {
+                    visible: content.split
+                    x: content.leftWidth
+                    width: content.dividerWidth
+                    height: content.height
+                    color: dividerMouse.containsMouse || dividerMouse.pressed ? Colors.border : Colors.sidebar
+
+                    MouseArea {
+                        id: dividerMouse
+                        anchors.fill: parent
+                        anchors.leftMargin: -3
+                        anchors.rightMargin: -3
+                        hoverEnabled: true
+                        cursorShape: Qt.SplitHCursor
+                        onPositionChanged: function(mouse) {
+                            if (!pressed)
+                                return
+                            const x = mapToItem(content, mouse.x, 0).x
+                            services.splitRatio = (x - content.dividerWidth / 2) / (content.width - content.dividerWidth)
+                        }
+                        onDoubleClicked: services.splitRatio = 0.5
+                    }
+                }
+
+                // Which pane the keyboard and shortcuts act on.
+                Rectangle {
+                    visible: content.split
+                    z: 1
+                    x: services.current === services.splitRight ? content.leftWidth + content.dividerWidth : 0
+                    width: services.current === services.splitRight ? content.width - x : content.leftWidth
+                    height: 2
+                    color: theme.accent
                 }
             }
         }

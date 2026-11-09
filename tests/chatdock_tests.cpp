@@ -79,6 +79,122 @@ private slots:
         QCOMPARE(GoogleSignIn::isSignInPage(QUrl(url)), signIn);
     }
 
+    void readsSlackTitles()
+    {
+        const auto state = ServiceModel::parseTitle("general (Channel) - dsAI - 3 new items - Slack");
+        QCOMPARE(state.count, 3);
+        QVERIFY(state.attention);
+        QCOMPARE(ServiceModel::parseTitle("general (Channel) - dsAI - 1 new item - Slack").count, 1);
+        QVERIFY(!ServiceModel::parseTitle("Q3 - 2024 plans - Slack").attention);
+    }
+
+    void readsAppBadges_data()
+    {
+        QTest::addColumn<QString>("value");
+        QTest::addColumn<bool>("valid");
+        QTest::addColumn<int>("count");
+        QTest::addColumn<bool>("attention");
+        QTest::addColumn<QString>("text");
+        QTest::newRow("count") << "7" << true << 7 << true << "7";
+        QTest::newRow("cleared") << "0" << true << 0 << false << "";
+        QTest::newRow("dot") << "flag" << true << 0 << true << "";
+        QTest::newRow("zalo floor") << "5+" << true << 5 << true << "5+";
+        QTest::newRow("many") << "445" << true << 445 << true << "99+";
+        QTest::newRow("garbage") << "abc" << false << 0 << false << "";
+    }
+
+    void readsAppBadges()
+    {
+        QFETCH(QString, value);
+        QFETCH(bool, valid);
+        QFETCH(int, count);
+        QFETCH(bool, attention);
+        QFETCH(QString, text);
+        const auto state = ServiceModel::parseBadge(value);
+        QCOMPARE(state.has_value(), valid);
+        if (!state)
+            return;
+        QCOMPARE(state->count, count);
+        QCOMPARE(state->attention, attention);
+        QCOMPARE(ServiceModel::badgeText(*state), text);
+    }
+
+    void prefersTheAppBadgeOverTheTitle()
+    {
+        QTemporaryDir dir;
+        ServiceModel model(dir.filePath("settings.ini"));
+        const int messenger = model.indexOf("messenger");
+        const auto unread = [&] { return model.data(model.index(messenger), ServiceModel::UnreadRole).toInt(); };
+        model.reportTitle(messenger, "(2) Messenger");
+        QCOMPARE(unread(), 2);
+        model.reportBadge(messenger, "5");
+        QCOMPARE(unread(), 5);
+        // A later title no longer counts once the page reports a badge.
+        model.reportTitle(messenger, "Messenger");
+        QCOMPARE(unread(), 5);
+        model.reportBadge(messenger, "0");
+        QCOMPARE(unread(), 0);
+        QCOMPARE(model.totalUnread(), 0);
+    }
+
+    void splitsTheWindowBetweenTwoServices()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.ini");
+        const int zalo = 0, slack = 1, messenger = 2, telegram = 4;
+        {
+            ServiceModel model(path);
+            model.setCurrent(zalo);
+            model.openSplit(slack);
+            QCOMPARE(model.splitLeft(), zalo);
+            QCOMPARE(model.splitRight(), slack);
+            QCOMPARE(model.current(), slack);
+            QVERIFY(model.isShown(zalo) && model.isShown(slack) && !model.isShown(messenger));
+
+            // Picking a service not on screen replaces the current pane.
+            model.setCurrent(telegram);
+            QCOMPARE(model.splitLeft(), zalo);
+            QCOMPARE(model.splitRight(), telegram);
+            // Picking the other pane only moves the focus.
+            model.setCurrent(zalo);
+            QCOMPARE(model.splitRight(), telegram);
+            QCOMPARE(model.current(), zalo);
+
+            // Neither pane notifies while the window is in front, nor sleeps.
+            QVERIFY(!model.shouldNotify(telegram, true));
+            QVERIFY(model.shouldNotify(messenger, true));
+            model.sleep(telegram);
+            QVERIFY(!model.data(model.index(telegram), ServiceModel::SleepingRole).toBool());
+
+            // Stepping moves the current pane and skips the other one.
+            model.step(1);
+            QCOMPARE(model.current(), slack);
+            QCOMPARE(model.splitLeft(), slack);
+            QCOMPARE(model.splitRight(), telegram);
+
+            model.setSplitRatio(0.95);
+            QCOMPARE(model.splitRatio(), 0.8);
+        }
+        // The split and its ratio come back on the next start.
+        ServiceModel model(path);
+        QCOMPARE(model.splitLeft(), slack);
+        QCOMPARE(model.splitRight(), telegram);
+        QCOMPARE(model.splitRatio(), 0.8);
+
+        // Turning off a service on screen closes the split.
+        model.setEnabled(telegram, false);
+        QCOMPARE(model.splitLeft(), -1);
+        QCOMPARE(model.current(), slack);
+
+        // Toggling splits with the service used before.
+        model.setCurrent(messenger);
+        model.toggleSplit();
+        QCOMPARE(model.splitLeft(), messenger);
+        QCOMPARE(model.splitRight(), slack);
+        model.toggleSplit();
+        QCOMPARE(model.splitLeft(), -1);
+    }
+
     void savesSettingsPerService()
     {
         QTemporaryDir dir;
@@ -239,7 +355,9 @@ private slots:
             QVERIFY(source.open(QIODevice::ReadOnly));
             auto it = call.globalMatch(QString::fromUtf8(source.readAll()));
             while (it.hasNext()) {
-                const QString text = it.next().captured(1).replace("\\\"", "\"");
+                // Unescape as QML does: the source's "Ctrl+\\" is "Ctrl+\" on screen.
+                static const QRegularExpression escape(QStringLiteral("\\\\(.)"));
+                const QString text = it.next().captured(1).replace(escape, QStringLiteral("\\1"));
                 if (!catalog.contains(text))
                     missing << file.fileName() + ": " + text;
             }
