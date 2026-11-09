@@ -13,6 +13,7 @@
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 
 #include "filepicker.h"
+#include "googlesignin.h"
 #include "notifier.h"
 #include "services.h"
 #include "singleinstance.h"
@@ -53,6 +54,7 @@ int main(int argc, char *argv[]) {
     Theme theme;
     ServiceModel services({}, ServiceModel::reportedUserAgent(QWebEngineProfile::defaultProfile()->httpUserAgent(),
                                                            QDate::currentDate()));
+    GoogleSignIn googleSignIn(services.userAgent(), QDate::currentDate());
     Notifier notifier;
     FilePicker filePicker;
 
@@ -64,6 +66,7 @@ int main(int argc, char *argv[]) {
     context->setContextProperty("services", &services);
     context->setContextProperty("notifier", &notifier);
     context->setContextProperty("filePicker", &filePicker);
+    context->setContextProperty("googleSignIn", &googleSignIn);
     context->setContextProperty("instance", &instance);
     context->setContextProperty("startHidden", startHidden);
     context->setContextProperty("downloadDirectory",

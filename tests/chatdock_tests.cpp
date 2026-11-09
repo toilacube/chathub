@@ -7,6 +7,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "googlesignin.h"
 #include "services.h"
 #include "theme.h"
 #include "translator.h"
@@ -50,6 +51,32 @@ private slots:
         // Never older than the engine itself.
         QCOMPARE(ServiceModel::reportedChromeMajor(qt, QDate(2024, 1, 1)), 140);
         QCOMPARE(ServiceModel::reportedChromeMajor("Chrome/150.0.0.0", QDate(2025, 10, 1)), 150);
+    }
+
+    void presentsACurrentFirefoxToGoogle()
+    {
+        QCOMPARE(GoogleSignIn::firefoxUserAgent(QDate(2026, 11, 9)),
+                 QString("Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0"));
+        QVERIFY(GoogleSignIn::firefoxUserAgent(QDate(2025, 1, 1)).endsWith("Firefox/147.0"));
+    }
+
+    void recognisesGoogleSignIn_data()
+    {
+        QTest::addColumn<QString>("url");
+        QTest::addColumn<bool>("signIn");
+        QTest::newRow("oauth") << "https://accounts.google.com/o/oauth2/v2/auth?client_id=x" << true;
+        QTest::newRow("cookies") << "https://accounts.youtube.com/accounts/SetSID" << true;
+        QTest::newRow("case") << "https://Accounts.Google.com/" << true;
+        QTest::newRow("slack") << "https://oauth2.slack.com/get-started/oauth/google/end?code=x" << false;
+        QTest::newRow("lookalike") << "https://accounts.google.com.evil.example/" << false;
+        QTest::newRow("plain http") << "http://accounts.google.com/" << false;
+    }
+
+    void recognisesGoogleSignIn()
+    {
+        QFETCH(QString, url);
+        QFETCH(bool, signIn);
+        QCOMPARE(GoogleSignIn::isSignInPage(QUrl(url)), signIn);
     }
 
     void savesSettingsPerService()

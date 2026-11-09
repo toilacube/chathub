@@ -33,6 +33,15 @@ Window {
         // as about:blank first) goes to the browser instead, and closes if it
         // has shown nothing yet.
         onNavigationRequested: function(request) {
+            if (request.isMainFrame && googleSignIn.needsSwitch(web.profile, request.url)) {
+                request.reject()
+                const url = request.url
+                Qt.callLater(() => {
+                    googleSignIn.switchFor(web.profile, url)
+                    web.url = url
+                })
+                return
+            }
             if (!request.isMainFrame || services.keepsInside(popup.row, request.url))
                 return
             request.reject()

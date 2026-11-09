@@ -6,6 +6,7 @@ TEMPLATE = app
 
 HEADERS += \
     src/filepicker.h \
+    src/googlesignin.h \
     src/notifier.h \
     src/services.h \
     src/singleinstance.h \
@@ -15,6 +16,7 @@ HEADERS += \
 SOURCES += \
     src/main.cpp \
     src/filepicker.cpp \
+    src/googlesignin.cpp \
     src/notifier.cpp \
     src/services.cpp \
     src/singleinstance.cpp \

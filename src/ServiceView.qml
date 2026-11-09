@@ -140,6 +140,19 @@ Item {
                 // A link to somewhere outside the service opens in the
                 // browser; the service's own pages and sign-in steps stay here.
                 onNavigationRequested: function(request) {
+                    if (request.isMainFrame && googleSignIn.needsSwitch(page.profile, request.url)) {
+                        // Switching the browser Google sees reloads the page,
+                        // which would cancel this navigation, and Chromium
+                        // refuses the switch from inside it: stop it, then
+                        // switch and start it again.
+                        request.reject()
+                        const url = request.url
+                        Qt.callLater(() => {
+                            googleSignIn.switchFor(page.profile, url)
+                            web.url = url
+                        })
+                        return
+                    }
                     if (request.isMainFrame
                             && request.navigationType === WebEngineNavigationRequest.LinkClickedNavigation
                             && !services.keepsInside(root.index, request.url)) {
