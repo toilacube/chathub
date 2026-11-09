@@ -1,0 +1,230 @@
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include "services.h"
+#include "theme.h"
+#include "translator.h"
+
+class ChatdockTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void readsUnreadFromTitles_data()
+    {
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<int>("count");
+        QTest::addColumn<bool>("attention");
+        QTest::newRow("whatsapp") << "(3) WhatsApp" << 3 << true;
+        QTest::newRow("messenger capped") << "(20+) Messenger" << 20 << true;
+        QTest::newRow("discord mentions") << "(2) Discord | #general" << 2 << true;
+        QTest::newRow("discord dot") << "• Discord | Friends" << 0 << true;
+        QTest::newRow("slack unread") << "* general - Acme - Slack" << 0 << true;
+        QTest::newRow("slack mention") << "! general - Acme - Slack" << 0 << true;
+        QTest::newRow("quiet") << "Telegram" << 0 << false;
+        QTest::newRow("empty") << "" << 0 << false;
+    }
+
+    void readsUnreadFromTitles()
+    {
+        QFETCH(QString, title);
+        QFETCH(int, count);
+        QFETCH(bool, attention);
+        const UnreadState state = ServiceModel::parseTitle(title);
+        QCOMPARE(state.count, count);
+        QCOMPARE(state.attention, attention);
+    }
+
+    void reportsACurrentChrome()
+    {
+        const QString qt = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                           "QtWebEngine/6.11.2 Chrome/140.0.7339.207 Safari/537.36";
+        QCOMPARE(ServiceModel::reportedUserAgent(qt, QDate(2026, 11, 9)),
+                 QString("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                         "Chrome/155.0.0.0 Safari/537.36"));
+        // Never older than the engine itself.
+        QCOMPARE(ServiceModel::reportedChromeMajor(qt, QDate(2024, 1, 1)), 140);
+        QCOMPARE(ServiceModel::reportedChromeMajor("Chrome/150.0.0.0", QDate(2025, 10, 1)), 150);
+    }
+
+    void savesSettingsPerService()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.ini");
+        {
+            ServiceModel model(path);
+            const int slack = model.indexOf("slack");
+            model.setNotifications(slack, false);
+            model.setSound(slack, false);
+            model.setHibernate(model.indexOf("discord"), true);
+            model.setZoom(slack, 1.2);
+            model.setCurrent(model.indexOf("telegram"));
+        }
+        ServiceModel model(path);
+        const auto at = [&](const QString &id, int role) { return model.data(model.index(model.indexOf(id)), role); };
+        QCOMPARE(at("slack", ServiceModel::NotificationsRole).toBool(), false);
+        QCOMPARE(at("slack", ServiceModel::SoundRole).toBool(), false);
+        QCOMPARE(at("zalo", ServiceModel::NotificationsRole).toBool(), true);
+        QCOMPARE(at("discord", ServiceModel::HibernateRole).toBool(), true);
+        QCOMPARE(at("slack", ServiceModel::ZoomRole).toDouble(), 1.2);
+        QCOMPARE(model.current(), model.indexOf("telegram"));
+    }
+
+    void decidesWhichNotificationsReachTheDesktop()
+    {
+        QTemporaryDir dir;
+        ServiceModel model(dir.filePath("settings.ini"));
+        const int zalo = model.indexOf("zalo"), slack = model.indexOf("slack");
+        model.setCurrent(zalo);
+        QVERIFY(model.shouldNotify(slack, true));
+        QVERIFY(model.shouldNotify(zalo, false));
+        QVERIFY(!model.shouldNotify(zalo, true));  // Already on screen.
+        model.setNotifications(slack, false);
+        QVERIFY(!model.shouldNotify(slack, true));
+        model.setDoNotDisturb(true);
+        QVERIFY(!model.shouldNotify(zalo, false));
+    }
+
+    void disablingMovesAwayAndKeepsOne()
+    {
+        QTemporaryDir dir;
+        ServiceModel model(dir.filePath("settings.ini"));
+        model.setCurrent(0);
+        model.setEnabled(0, false);
+        QCOMPARE(model.current(), 1);
+        for (int row = 1; row < model.rowCount(); ++row)
+            model.setEnabled(row, false);
+        QCOMPARE(model.data(model.index(model.rowCount() - 1), ServiceModel::EnabledRole).toBool(), true);
+        QCOMPARE(model.enabledAt(0), model.rowCount() - 1);
+        QCOMPARE(model.enabledAt(1), -1);
+    }
+
+    void stepsOverDisabledServices()
+    {
+        QTemporaryDir dir;
+        ServiceModel model(dir.filePath("settings.ini"));
+        model.setCurrent(0);
+        model.setEnabled(1, false);
+        model.step(1);
+        QCOMPARE(model.current(), 2);
+        model.step(-1);
+        QCOMPARE(model.current(), 0);
+        model.step(-1);
+        QCOMPARE(model.current(), model.rowCount() - 1);
+    }
+
+    void totalsUnreadOfEnabledServices()
+    {
+        QTemporaryDir dir;
+        ServiceModel model(dir.filePath("settings.ini"));
+        QSignalSpy spy(&model, &ServiceModel::totalUnreadChanged);
+        model.reportTitle(0, "(2) Zalo");
+        model.reportTitle(2, "(5) Messenger");
+        QCOMPARE(model.totalUnread(), 7);
+        model.setEnabled(2, false);
+        QCOMPARE(model.totalUnread(), 2);
+        QVERIFY(spy.count() >= 3);
+    }
+
+    void sleepsOnlyWhatAllowsIt()
+    {
+        QTemporaryDir dir;
+        qint64 now = 1000000;
+        ServiceModel model(dir.filePath("settings.ini"));
+        model.setClock([&] { return now; });
+        model.setHibernateAfterMs(60000);
+        model.setCurrent(0);
+        model.setHibernate(1, true);
+        model.setHibernate(0, true);
+
+        now += 30000;
+        model.checkHibernation(now);
+        QCOMPARE(model.data(model.index(1), ServiceModel::SleepingRole).toBool(), false);
+
+        now += 31000;
+        model.checkHibernation(now);
+        QCOMPARE(model.data(model.index(1), ServiceModel::SleepingRole).toBool(), true);
+        QCOMPARE(model.data(model.index(0), ServiceModel::SleepingRole).toBool(), false);  // On screen.
+        QCOMPARE(model.data(model.index(2), ServiceModel::SleepingRole).toBool(), false);  // Not allowed.
+
+        // Titles of a discarded page don't wipe the last known unread count.
+        model.reportTitle(1, "");
+        model.setCurrent(1);
+        QCOMPARE(model.data(model.index(1), ServiceModel::SleepingRole).toBool(), false);
+    }
+
+    void keepsServiceLinksInside()
+    {
+        QTemporaryDir dir;
+        ServiceModel model(dir.filePath("settings.ini"));
+        const int slack = model.indexOf("slack"), messenger = model.indexOf("messenger");
+        QVERIFY(model.keepsInside(slack, QUrl("https://acme.slack.com/archives/C1")));
+        QVERIFY(model.keepsInside(slack, QUrl("https://accounts.google.com/o/oauth2")));
+        QVERIFY(!model.keepsInside(slack, QUrl("https://github.com/acme")));
+        QVERIFY(!model.keepsInside(slack, QUrl("https://notslack.com/")));
+        QVERIFY(model.keepsInside(messenger, QUrl("https://www.facebook.com/messages/t/1")));
+        QVERIFY(model.keepsInside(messenger, QUrl("about:blank")));
+    }
+
+    void themeFallsBack()
+    {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QString("#FFD60A"));
+    }
+
+    void themeReadsAccent()
+    {
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("theme");
+        write(dir.path() + "/theme/colors.toml", "accent = \"#112233\"\n");
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QString("#112233"));
+        QCOMPARE(theme.accentForeground(), QString("white"));
+    }
+
+    void translatorFallsBackToEnglish()
+    {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.language(), QString("en"));
+        QVERIFY(translator.translate("Main", "Settings").isNull());
+    }
+
+    void vietnameseCatalogCoversEveryString()
+    {
+        // Every qsTr()/tr() string in the sources has a Vietnamese entry.
+        QFile catalogFile(QStringLiteral(SRCDIR "/../src/i18n/vi.json"));
+        QVERIFY(catalogFile.open(QIODevice::ReadOnly));
+        const QJsonObject catalog = QJsonDocument::fromJson(catalogFile.readAll()).object();
+        const QRegularExpression call(QStringLiteral("\\b(?:qsTr|tr)\\(\"((?:[^\"\\\\]|\\\\.)*)\""));
+        QStringList missing;
+        for (const QFileInfo &file : QDir(QStringLiteral(SRCDIR "/../src")).entryInfoList({"*.qml", "*.cpp"})) {
+            QFile source(file.filePath());
+            QVERIFY(source.open(QIODevice::ReadOnly));
+            auto it = call.globalMatch(QString::fromUtf8(source.readAll()));
+            while (it.hasNext()) {
+                const QString text = it.next().captured(1).replace("\\\"", "\"");
+                if (!catalog.contains(text))
+                    missing << file.fileName() + ": " + text;
+            }
+        }
+        QVERIFY2(missing.isEmpty(), qPrintable(missing.join("\n")));
+    }
+
+private:
+    static void write(const QString &path, const QByteArray &contents)
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(contents);
+    }
+};
+
+QTEST_MAIN(ChatdockTests)
+#include "chatdock_tests.moc"

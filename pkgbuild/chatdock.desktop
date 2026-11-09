@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Chatdock
+Comment=Zalo, Slack, Messenger, Discord, Telegram and WhatsApp in one window
+Comment[vi]=Zalo, Slack, Messenger, Discord, Telegram và WhatsApp trong một cửa sổ
+Exec=chatdock
+Icon=chatdock
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=chat;zalo;slack;messenger;discord;telegram;whatsapp;
+StartupWMClass=chatdock

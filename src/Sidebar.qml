@@ -1,0 +1,233 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+
+// The column of services on the left: one button each with its unread
+// badge, and do-not-disturb and settings at the bottom.
+Rectangle {
+    id: sidebar
+
+    signal settingsRequested()
+    signal reloadRequested(int row)
+
+    implicitWidth: 64
+    color: "#141418"
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.topMargin: 10
+        anchors.bottomMargin: 10
+        spacing: 6
+
+        Repeater {
+            model: services
+
+            delegate: ServiceButton {
+                Layout.alignment: Qt.AlignHCenter
+                onReloadRequested: row => sidebar.reloadRequested(row)
+            }
+        }
+
+        Item { Layout.fillHeight: true }
+
+        SidebarIconButton {
+            Layout.alignment: Qt.AlignHCenter
+            source: services.doNotDisturb ? "qrc:/icons/bell-off.svg" : "qrc:/icons/bell.svg"
+            tip: services.doNotDisturb ? qsTr("Do not disturb is on (Ctrl+Shift+D)")
+                                       : qsTr("Do not disturb (Ctrl+Shift+D)")
+            onClicked: services.doNotDisturb = !services.doNotDisturb
+        }
+
+        SidebarIconButton {
+            Layout.alignment: Qt.AlignHCenter
+            source: "qrc:/icons/gear.svg"
+            tip: qsTr("Settings (Ctrl+,)")
+            onClicked: sidebar.settingsRequested()
+        }
+    }
+
+    component SidebarIconButton: ItemDelegate {
+        id: iconButton
+        property alias source: image.source
+        property string tip
+        implicitWidth: 44
+        implicitHeight: 44
+        Material.roundedScale: theme.radius
+        ToolTip.visible: hovered
+        ToolTip.delay: 400
+        ToolTip.text: tip
+
+        contentItem: Item {
+            Image {
+                id: image
+                anchors.centerIn: parent
+                sourceSize: Qt.size(20, 20)
+                opacity: iconButton.hovered ? 1 : 0.75
+            }
+        }
+    }
+
+    component ServiceButton: Item {
+        id: button
+
+        required property int index
+        required property var model
+        readonly property bool active: services.current === index
+
+        signal reloadRequested(int row)
+
+        visible: model.enabled
+        implicitWidth: 64
+        implicitHeight: model.enabled ? 52 : 0
+
+        // Which service is showing: a bar in the accent on the edge.
+        Rectangle {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: 3
+            height: button.active ? 32 : (mouse.containsMouse ? 16 : 0)
+            radius: 1.5
+            color: theme.accent
+            Behavior on height { NumberAnimation { duration: 120 } }
+        }
+
+        Rectangle {
+            id: tile
+            anchors.centerIn: parent
+            width: 40
+            height: 40
+            radius: Math.min(10, Math.max(theme.radius, 6))
+            color: favicon.status === Image.Ready ? (button.active ? "#26262e" : "#1c1c22") : button.model.color
+            opacity: button.model.sleeping ? 0.45 : 1
+
+            Image {
+                id: favicon
+                anchors.centerIn: parent
+                width: 26
+                height: 26
+                source: button.model.icon
+                sourceSize: Qt.size(52, 52)
+                smooth: true
+                visible: status === Image.Ready
+            }
+
+            Label {
+                anchors.centerIn: parent
+                visible: favicon.status !== Image.Ready
+                text: button.model.initial
+                color: "white"
+                font.pixelSize: 18
+                font.bold: true
+            }
+        }
+
+        // Asleep: a small moon on the tile.
+        Image {
+            visible: button.model.sleeping
+            source: "qrc:/icons/moon.svg"
+            sourceSize: Qt.size(16, 16)
+            x: tile.x - 5
+            y: tile.y + tile.height - 12
+        }
+
+        // Notifications off for this service: a small crossed bell.
+        Image {
+            visible: !button.model.notifications
+            source: "qrc:/icons/bell-off.svg"
+            sourceSize: Qt.size(13, 13)
+            x: tile.x + tile.width - 9
+            y: tile.y + tile.height - 9
+        }
+
+        // Unread: the count when the service gives one, a dot otherwise.
+        Rectangle {
+            visible: button.model.attention
+            readonly property bool counted: button.model.unread > 0
+            x: tile.x + tile.width - width + 6
+            y: tile.y - 5
+            height: counted ? 18 : 10
+            width: counted ? Math.max(18, countLabel.implicitWidth + 10) : 10
+            radius: height / 2
+            color: "#f7768e"
+            border.color: "#141418"
+            border.width: 2
+
+            Label {
+                id: countLabel
+                anchors.centerIn: parent
+                visible: parent.counted
+                text: button.model.unread > 99 ? "99+" : button.model.unread
+                color: "white"
+                font.pixelSize: 10
+                font.bold: true
+            }
+        }
+
+        MouseArea {
+            id: mouse
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onClicked: function(event) {
+                if (event.button === Qt.RightButton)
+                    menu.popup()
+                else
+                    services.current = button.index
+            }
+        }
+
+        ToolTip.visible: mouse.containsMouse && !menu.visible
+        ToolTip.delay: 400
+        ToolTip.text: {
+            const position = positionOf(button.index)
+            return position <= 9 ? qsTr("%1 (Ctrl+%2)").arg(button.model.name).arg(position) : button.model.name
+        }
+
+        function positionOf(row) {
+            for (let i = 0; i < 9; ++i)
+                if (services.enabledAt(i) === row)
+                    return i + 1
+            return 99
+        }
+
+        Menu {
+            id: menu
+            Material.roundedScale: theme.radius
+
+            MenuItem {
+                text: qsTr("Reload")
+                onTriggered: button.reloadRequested(button.index)
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: qsTr("Notifications")
+                checkable: true
+                checked: button.model.notifications
+                onTriggered: services.setNotifications(button.index, checked)
+            }
+            MenuItem {
+                text: qsTr("Sound")
+                checkable: true
+                checked: button.model.sound
+                onTriggered: services.setSound(button.index, checked)
+            }
+            MenuItem {
+                text: qsTr("Sleep when unused for %1 minutes").arg(services.hibernateMinutes)
+                checkable: true
+                checked: button.model.hibernate
+                onTriggered: services.setHibernate(button.index, checked)
+            }
+            MenuItem {
+                text: qsTr("Sleep now")
+                enabled: !button.active && !button.model.sleeping
+                onTriggered: services.sleep(button.index)
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: qsTr("Turn off %1").arg(button.model.name)
+                onTriggered: services.setEnabled(button.index, false)
+            }
+        }
+    }
+}

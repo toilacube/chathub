@@ -1,0 +1,15 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="Sidebar.qml">Sidebar.qml</file>
+        <file alias="ServiceView.qml">ServiceView.qml</file>
+        <file alias="PopupWindow.qml">PopupWindow.qml</file>
+        <file alias="SettingsDialog.qml">SettingsDialog.qml</file>
+        <file alias="HelpOverlay.qml">HelpOverlay.qml</file>
+        <file alias="icons/bell.svg">icons/bell.svg</file>
+        <file alias="icons/bell-off.svg">icons/bell-off.svg</file>
+        <file alias="icons/gear.svg">icons/gear.svg</file>
+        <file alias="icons/moon.svg">icons/moon.svg</file>
+        <file alias="i18n/vi.json">i18n/vi.json</file>
+    </qresource>
+</RCC>
