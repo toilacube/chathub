@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import Chatdock
 
 // Every shortcut, shown with F1. They all use Ctrl so typing in a chat is
 // never taken for a command.
@@ -14,12 +15,12 @@ Popup {
     Material.roundedScale: theme.radius
 
     background: Rectangle {
-        color: "#1c1c22"
+        color: Colors.surface
         radius: theme.radius
-        border.color: "#2a2a32"
+        border.color: Colors.border
     }
 
-    Overlay.modal: Rectangle { color: "#b0000000" }
+    Overlay.modal: Rectangle { color: Colors.overlay }
 
     readonly property var shortcuts: [
         ["Ctrl+1 … Ctrl+9", qsTr("Open a service")],
@@ -27,6 +28,7 @@ Popup {
         ["Ctrl+R", qsTr("Reload the service")],
         ["Ctrl+= / Ctrl+- / Ctrl+0", qsTr("Zoom in / out / reset")],
         ["Ctrl+Shift+D", qsTr("Do not disturb")],
+        ["Ctrl+Shift+L", qsTr("Light or dark")],
         ["Ctrl+,", qsTr("Settings")],
         ["Ctrl+W", qsTr("Hide the window (chats keep running)")],
         ["Ctrl+Q", qsTr("Quit")],

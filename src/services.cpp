@@ -45,6 +45,7 @@ ServiceModel::ServiceModel(const QString &settingsPath, const QString &userAgent
         m_services.append(service);
     }
     m_doNotDisturb = m_settings->value("doNotDisturb", false).toBool();
+    m_lightMode = m_settings->value("lightMode", false).toBool();
     m_current = indexOf(m_settings->value("current").toString());
     if (m_current < 0)
         m_current = 0;
@@ -193,6 +194,15 @@ void ServiceModel::setDoNotDisturb(bool on) {
     m_settings->setValue("doNotDisturb", on);
     m_settings->sync();
     emit doNotDisturbChanged();
+}
+
+void ServiceModel::setLightMode(bool on) {
+    if (on == m_lightMode)
+        return;
+    m_lightMode = on;
+    m_settings->setValue("lightMode", on);
+    m_settings->sync();
+    emit lightModeChanged();
 }
 
 void ServiceModel::setEnabled(int row, bool on) {

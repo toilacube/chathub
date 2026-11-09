@@ -91,6 +91,8 @@ private slots:
             model.setHibernate(model.indexOf("discord"), true);
             model.setZoom(slack, 1.2);
             model.setCurrent(model.indexOf("telegram"));
+            QVERIFY(!model.lightMode());
+            model.setLightMode(true);
         }
         ServiceModel model(path);
         const auto at = [&](const QString &id, int role) { return model.data(model.index(model.indexOf(id)), role); };
@@ -100,6 +102,7 @@ private slots:
         QCOMPARE(at("discord", ServiceModel::HibernateRole).toBool(), true);
         QCOMPARE(at("slack", ServiceModel::ZoomRole).toDouble(), 1.2);
         QCOMPARE(model.current(), model.indexOf("telegram"));
+        QVERIFY(model.lightMode());
     }
 
     void decidesWhichNotificationsReachTheDesktop()

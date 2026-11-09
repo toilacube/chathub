@@ -2,9 +2,10 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import Chatdock
 
 // The column of services on the left: one button each with its unread
-// badge, and do-not-disturb and settings at the bottom.
+// badge, and light or dark, do-not-disturb and settings at the bottom.
 Rectangle {
     id: sidebar
 
@@ -12,7 +13,7 @@ Rectangle {
     signal reloadRequested(int row)
 
     implicitWidth: 64
-    color: "#141418"
+    color: Colors.sidebar
 
     ColumnLayout {
         anchors.fill: parent
@@ -33,6 +34,13 @@ Rectangle {
 
         SidebarIconButton {
             Layout.alignment: Qt.AlignHCenter
+            source: services.lightMode ? "qrc:/icons/moon-outline.svg" : "qrc:/icons/sun.svg"
+            tip: services.lightMode ? qsTr("Dark mode (Ctrl+Shift+L)") : qsTr("Light mode (Ctrl+Shift+L)")
+            onClicked: services.lightMode = !services.lightMode
+        }
+
+        SidebarIconButton {
+            Layout.alignment: Qt.AlignHCenter
             source: services.doNotDisturb ? "qrc:/icons/bell-off.svg" : "qrc:/icons/bell.svg"
             tip: services.doNotDisturb ? qsTr("Do not disturb is on (Ctrl+Shift+D)")
                                        : qsTr("Do not disturb (Ctrl+Shift+D)")
@@ -49,23 +57,23 @@ Rectangle {
 
     component SidebarIconButton: ItemDelegate {
         id: iconButton
-        property alias source: image.source
+        property url source
         property string tip
         implicitWidth: 44
         implicitHeight: 44
+        padding: 0
+        display: AbstractButton.IconOnly
+        // Tinted, so the line icons read on either sidebar; the crossed bell
+        // keeps its red.
+        icon.source: source
+        icon.width: 20
+        icon.height: 20
+        icon.color: source.toString().endsWith("bell-off.svg") ? Colors.badge : Colors.icon
+        opacity: hovered ? 1 : 0.8
         Material.roundedScale: theme.radius
         ToolTip.visible: hovered
         ToolTip.delay: 400
         ToolTip.text: tip
-
-        contentItem: Item {
-            Image {
-                id: image
-                anchors.centerIn: parent
-                sourceSize: Qt.size(20, 20)
-                opacity: iconButton.hovered ? 1 : 0.75
-            }
-        }
     }
 
     component ServiceButton: Item {
@@ -98,7 +106,7 @@ Rectangle {
             width: 40
             height: 40
             radius: Math.min(10, Math.max(theme.radius, 6))
-            color: favicon.status === Image.Ready ? (button.active ? "#26262e" : "#1c1c22") : button.model.color
+            color: favicon.status === Image.Ready ? (button.active ? Colors.surfaceActive : Colors.surface) : button.model.color
             opacity: button.model.sleeping ? 0.45 : 1
 
             Image {
@@ -149,8 +157,8 @@ Rectangle {
             height: counted ? 18 : 10
             width: counted ? Math.max(18, countLabel.implicitWidth + 10) : 10
             radius: height / 2
-            color: "#f7768e"
-            border.color: "#141418"
+            color: Colors.badge
+            border.color: Colors.sidebar
             border.width: 2
 
             Label {

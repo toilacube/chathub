@@ -8,6 +8,7 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QStandardPaths>
+#include <QStyleHints>
 #include <QUrl>
 #include <QWebEngineProfile>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
@@ -57,6 +58,17 @@ int main(int argc, char *argv[]) {
     GoogleSignIn googleSignIn(services.userAgent(), QDate::currentDate());
     Notifier notifier;
     FilePicker filePicker;
+
+    // Web pages read light or dark (prefers-color-scheme) from the app's
+    // color scheme, so the chats follow the switch where they offer it.
+    auto applyColorScheme = [&services] {
+        QGuiApplication::styleHints()->setColorScheme(services.lightMode() ? Qt::ColorScheme::Light
+                                                                           : Qt::ColorScheme::Dark);
+    };
+    applyColorScheme();
+    QObject::connect(&services, &ServiceModel::lightModeChanged, &app, applyColorScheme);
+
+    qmlRegisterSingletonType(QUrl("qrc:/Colors.qml"), "Chatdock", 1, 0, "Colors");
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

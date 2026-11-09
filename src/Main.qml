@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import Chatdock
 import QtQuick.Layouts
 
 ApplicationWindow {
@@ -12,9 +13,9 @@ ApplicationWindow {
     minimumHeight: 480
     visible: !startHidden
     title: services.totalUnread > 0 ? "(%1) Chatdock".arg(services.totalUnread) : "Chatdock"
-    color: "#0e0e10"
+    color: Colors.window
 
-    Material.theme: Material.Dark
+    Material.theme: Colors.light ? Material.Light : Material.Dark
     Material.accent: theme.accent
     Material.roundedScale: theme.radius
 
@@ -58,6 +59,7 @@ ApplicationWindow {
     Shortcut { sequence: "F1"; context: Qt.ApplicationShortcut; onActivated: help.visible ? help.close() : help.open() }
     Shortcut { sequence: "Ctrl+,"; context: Qt.ApplicationShortcut; onActivated: settings.open() }
     Shortcut { sequence: "Ctrl+Shift+D"; context: Qt.ApplicationShortcut; onActivated: services.doNotDisturb = !services.doNotDisturb }
+    Shortcut { sequence: "Ctrl+Shift+L"; context: Qt.ApplicationShortcut; onActivated: services.lightMode = !services.lightMode }
     Shortcut { sequences: ["Ctrl+Tab", "Ctrl+PgDown"]; context: Qt.ApplicationShortcut; onActivated: services.step(1) }
     Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab", "Ctrl+PgUp"]; context: Qt.ApplicationShortcut; onActivated: services.step(-1) }
     Shortcut { sequences: ["Ctrl+R", "F5"]; context: Qt.ApplicationShortcut; onActivated: win.currentView().reload() }

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Window
 import QtWebEngine
+import Chatdock
 
 // A window a service opens itself: a sign-in pop-up, a call, a document. It
 // shares the service's profile so a login made here counts in the main view.
@@ -13,15 +14,24 @@ Window {
 
     width: 900
     height: 700
-    color: "#0e0e10"
+    color: Colors.window
 
     onClosing: popup.destroy()
 
     WebEngineView {
         id: web
         anchors.fill: parent
-        backgroundColor: "#0e0e10"
+        backgroundColor: Colors.window
         settings.javascriptCanAccessClipboard: true
+
+        Connections {
+            target: services
+            function onLightModeChanged() {
+                const on = web.settings.scrollAnimatorEnabled
+                web.settings.scrollAnimatorEnabled = !on
+                web.settings.scrollAnimatorEnabled = on
+            }
+        }
         settings.javascriptCanPaste: true
         settings.fullScreenSupportEnabled: true
         settings.screenCaptureEnabled: true

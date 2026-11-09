@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtWebEngine
+import Chatdock
 
 // One chat service: its own browser profile (cookies, logins, permissions
 // kept apart from the others) and its web view. Disabling the service unloads
@@ -113,11 +114,22 @@ Item {
             WebEngineView {
                 id: web
                 anchors.fill: parent
-                backgroundColor: "#0e0e10"
+                backgroundColor: Colors.window
                 audioMuted: !root.model.sound
                 zoomFactor: root.model.zoom
                 lifecycleState: root.model.sleeping ? WebEngineView.LifecycleState.Discarded
                                                     : WebEngineView.LifecycleState.Active
+
+                // A page reads light or dark again only when its settings
+                // change, so nudge one there and back after a switch.
+                Connections {
+                    target: services
+                    function onLightModeChanged() {
+                        const on = web.settings.scrollAnimatorEnabled
+                        web.settings.scrollAnimatorEnabled = !on
+                        web.settings.scrollAnimatorEnabled = on
+                    }
+                }
 
                 settings.javascriptCanAccessClipboard: true
                 settings.javascriptCanPaste: true
@@ -233,7 +245,7 @@ Item {
             Rectangle {
                 anchors.fill: parent
                 visible: page.crashes > 3
-                color: "#0e0e10"
+                color: Colors.window
 
                 Column {
                     anchors.centerIn: parent

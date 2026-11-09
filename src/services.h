@@ -26,6 +26,7 @@ class ServiceModel : public QAbstractListModel {
     Q_PROPERTY(int current READ current WRITE setCurrent NOTIFY currentChanged)
     Q_PROPERTY(int totalUnread READ totalUnread NOTIFY totalUnreadChanged)
     Q_PROPERTY(bool doNotDisturb READ doNotDisturb WRITE setDoNotDisturb NOTIFY doNotDisturbChanged)
+    Q_PROPERTY(bool lightMode READ lightMode WRITE setLightMode NOTIFY lightModeChanged)
     Q_PROPERTY(QString userAgent READ userAgent CONSTANT)
     Q_PROPERTY(QString chromeVersion READ chromeVersion CONSTANT)
     Q_PROPERTY(int hibernateMinutes READ hibernateMinutes CONSTANT)
@@ -75,6 +76,8 @@ public:
     int totalUnread() const;
     bool doNotDisturb() const { return m_doNotDisturb; }
     void setDoNotDisturb(bool on);
+    bool lightMode() const { return m_lightMode; }
+    void setLightMode(bool on);
     QString userAgent() const { return m_userAgent; }
     QString chromeVersion() const;
     int hibernateMinutes() const { return int(m_hibernateAfterMs / 60000); }
@@ -105,6 +108,7 @@ signals:
     void currentChanged();
     void totalUnreadChanged();
     void doNotDisturbChanged();
+    void lightModeChanged();
 
 private:
     struct Service {
@@ -130,6 +134,7 @@ private:
     QString m_userAgent;
     int m_current = 0;
     bool m_doNotDisturb = false;
+    bool m_lightMode = false;
     qint64 m_hibernateAfterMs = 15 * 60 * 1000;
     std::function<qint64()> m_clock;
     QTimer m_hibernateTimer;

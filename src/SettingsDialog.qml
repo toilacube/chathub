@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import Chatdock
 
 // Per-service switches: on or off, desktop notifications, sound, and
 // sleeping when unused. Every change is saved at once.
@@ -15,12 +16,12 @@ Dialog {
     Material.roundedScale: theme.radius
 
     background: Rectangle {
-        color: "#1c1c22"
+        color: Colors.surface
         radius: theme.radius
-        border.color: "#2a2a32"
+        border.color: Colors.border
     }
 
-    Overlay.modal: Rectangle { color: "#b0000000" }
+    Overlay.modal: Rectangle { color: Colors.overlay }
 
     // Material gives the header and footer panels of their own; keep the
     // dialog one flat surface.
