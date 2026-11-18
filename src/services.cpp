@@ -21,6 +21,9 @@ QVector<ServiceModel::Spec> ServiceModel::catalog() {
         {"discord", "Discord", "https://discord.com/app", "#5865F2", {"discord.com", "discordapp.com", "discord.gg"}},
         {"telegram", "Telegram", "https://web.telegram.org/a/", "#229ED9", {"web.telegram.org", "telegram.org"}},
         {"whatsapp", "WhatsApp", "https://web.whatsapp.com/", "#25D366", {"whatsapp.com"}},
+        // Opens on direct messages. t.co is left out on purpose: its links
+        // lead off X, so they open in the browser.
+        {"x", "X", "https://x.com/messages", "#000000", {"x.com", "twitter.com"}},
     };
 }
 
@@ -68,7 +71,7 @@ ServiceModel::ServiceModel(const QString &settingsPath, const QString &userAgent
     m_hibernateTimer.start();
 }
 
-// Discord puts its count in parentheses ("(3) Discord") and marks unread
+// Discord and X put their count in parentheses ("(3) Discord", "(3) Home / X") and mark unread
 // without a count with a leading bullet; Slack writes "general - dsAI -
 // 3 new items - Slack". Services that report an app badge don't need this.
 UnreadState ServiceModel::parseTitle(const QString &title) {

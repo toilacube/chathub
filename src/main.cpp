@@ -1,4 +1,4 @@
-// chatdock — Zalo, Slack, Messenger, Discord, Telegram and WhatsApp in one light window.
+// chatdock — Zalo, Slack, Messenger, Discord, Telegram, WhatsApp and X in one light window.
 
 #include <QDir>
 #include <QGuiApplication>

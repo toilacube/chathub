@@ -24,6 +24,7 @@ private slots:
         QTest::newRow("whatsapp") << "(3) WhatsApp" << 3 << true;
         QTest::newRow("messenger capped") << "(20+) Messenger" << 20 << true;
         QTest::newRow("discord mentions") << "(2) Discord | #general" << 2 << true;
+        QTest::newRow("x") << "(4) Home / X" << 4 << true;
         QTest::newRow("discord dot") << "• Discord | Friends" << 0 << true;
         QTest::newRow("slack unread") << "* general - Acme - Slack" << 0 << true;
         QTest::newRow("slack mention") << "! general - Acme - Slack" << 0 << true;
@@ -315,6 +316,11 @@ private slots:
         QVERIFY(!model.keepsInside(slack, QUrl("https://notslack.com/")));
         QVERIFY(model.keepsInside(messenger, QUrl("https://www.facebook.com/messages/t/1")));
         QVERIFY(model.keepsInside(messenger, QUrl("about:blank")));
+        // X's shortened links lead elsewhere, so they open in the browser.
+        const int x = model.indexOf("x");
+        QVERIFY(model.keepsInside(x, QUrl("https://x.com/i/chat")));
+        QVERIFY(model.keepsInside(x, QUrl("https://twitter.com/home")));
+        QVERIFY(!model.keepsInside(x, QUrl("https://t.co/abc")));
     }
 
     void themeFallsBack()

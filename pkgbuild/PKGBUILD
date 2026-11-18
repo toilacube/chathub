@@ -1,7 +1,7 @@
 pkgname=chatdock
 pkgver=0.1.0
 pkgrel=1
-pkgdesc='Zalo, Slack, Messenger, Discord, Telegram and WhatsApp in one light window'
+pkgdesc='Zalo, Slack, Messenger, Discord, Telegram, WhatsApp and X in one light window'
 arch=('x86_64' 'aarch64')
 license=('MIT')
 depends=('qt6-base' 'qt6-declarative' 'qt6-webengine' 'qt6-wayland' 'qt6-svg' 'xdg-desktop-portal')

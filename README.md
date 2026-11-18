@@ -2,7 +2,7 @@
 
 ![Chatdock](docs/screenshot.png)
 
-Zalo, Slack, Messenger, Discord, Telegram and WhatsApp in one light window, for
+Zalo, Slack, Messenger, Discord, Telegram, WhatsApp and X in one light window, for
 Omarchy. Built with C++, Qt Quick and Qt WebEngine (the system's Chromium), so
 the app itself is a few hundred kilobytes and no browser is bundled.
 
@@ -14,7 +14,7 @@ the app itself is a few hundred kilobytes and no browser is bundled.
 - Unread counts show as a red badge on the sidebar (up to 99+) and in the
   window title. They are the services' own numbers: Telegram, WhatsApp and
   Messenger report the count for their app icon, Zalo for its desktop app,
-  and Slack and Discord put it in their titles.
+  and Slack, Discord and X put it in their titles.
 - Split view shows two chats side by side: `Ctrl+\`, the split button on
   the sidebar, or Ctrl+click a service. Drag the divider to share the width
   (double-click resets it); clicking into a pane makes it the one shortcuts
