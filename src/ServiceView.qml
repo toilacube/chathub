@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtWebEngine
-import Chatdock
+import Chathub
 
 // One chat service: its own browser profile (cookies, logins, permissions
 // kept apart from the others) and its web view. Disabling the service unloads
@@ -74,7 +74,7 @@ Item {
                 web.profile = profile
                 // Hears the unread count the page gives its app icon.
                 const badge = WebEngine.script()
-                badge.name = "chatdock-badge"
+                badge.name = "chathub-badge"
                 badge.sourceUrl = "qrc:/inject/badge.js"
                 badge.injectionPoint = WebEngineScript.DocumentCreation
                 badge.worldId = WebEngineScript.MainWorld
@@ -152,7 +152,7 @@ Item {
                 // current one, which shortcuts act on.
                 onActiveFocusChanged: if (activeFocus && !root.isCurrent) services.current = root.index
                 onJavaScriptConsoleMessage: function(level, message) {
-                    if (message.startsWith("chatdock:badge:"))
+                    if (message.startsWith("chathub:badge:"))
                         services.reportBadge(root.index, message.slice(15))
                 }
                 onIconChanged: services.setIcon(root.index, icon)

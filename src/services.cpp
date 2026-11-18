@@ -15,11 +15,12 @@ const QStringList kAuthHosts{"accounts.google.com", "appleid.apple.com", "login.
 
 QVector<ServiceModel::Spec> ServiceModel::catalog() {
     return {
-        {"zalo", "Zalo", "https://chat.zalo.me/", "#0068FF", {"zalo.me", "zaloapp.com", "zadn.vn"}},
-        {"slack", "Slack", "https://app.slack.com/client", "#611F69", {"slack.com"}},
+        // The desktop apps, running inside Chathub (see NativeHost).
+        {"zalo", "Zalo", {}, "#0068FF", {}, true},
+        {"slack", "Slack", {}, "#611F69", {}, true},
+        {"telegram", "Telegram", {}, "#229ED9", {}, true},
+        // No desktop app for Linux: their web apps.
         {"messenger", "Messenger", "https://www.messenger.com/", "#A033FF", {"messenger.com", "facebook.com"}},
-        {"discord", "Discord", "https://discord.com/app", "#5865F2", {"discord.com", "discordapp.com", "discord.gg"}},
-        {"telegram", "Telegram", "https://web.telegram.org/a/", "#229ED9", {"web.telegram.org", "telegram.org"}},
         {"whatsapp", "WhatsApp", "https://web.whatsapp.com/", "#25D366", {"whatsapp.com"}},
         // Opens on direct messages. t.co is left out on purpose: its links
         // lead off X, so they open in the browser.
@@ -30,7 +31,7 @@ QVector<ServiceModel::Spec> ServiceModel::catalog() {
 ServiceModel::ServiceModel(const QString &settingsPath, const QString &userAgent, QObject *parent)
     : QAbstractListModel(parent), m_userAgent(userAgent) {
     const QString path = settingsPath.isEmpty()
-        ? QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/chatdock/settings.ini"
+        ? QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/chathub/settings.ini"
         : settingsPath;
     m_settings = std::make_unique<QSettings>(path, QSettings::IniFormat);
     m_clock = [] { return QDateTime::currentMSecsSinceEpoch(); };
@@ -71,9 +72,10 @@ ServiceModel::ServiceModel(const QString &settingsPath, const QString &userAgent
     m_hibernateTimer.start();
 }
 
-// Discord and X put their count in parentheses ("(3) Discord", "(3) Home / X") and mark unread
-// without a count with a leading bullet; Slack writes "general - dsAI -
-// 3 new items - Slack". Services that report an app badge don't need this.
+// Telegram (web and desktop), Discord and X put their count in parentheses ("Telegram (3)",
+// "(3) Home / X") and mark unread without a count with a leading bullet;
+// Slack writes "general - dsAI - 3 new items - Slack". Services that report
+// an app badge don't need this.
 UnreadState ServiceModel::parseTitle(const QString &title) {
     static const QRegularExpression counted(R"(\((\d+)\+?\))");
     static const QRegularExpression slack(R"( - (\d+) new items? - )");
@@ -162,6 +164,7 @@ QVariant ServiceModel::data(const QModelIndex &index, int role) const {
     case ZoomRole: return s.zoom;
     case IconRole: return s.icon;
     case BadgeTextRole: return badgeText(s.unread);
+    case NativeRole: return s.spec.native;
     }
     return {};
 }
@@ -183,6 +186,7 @@ QHash<int, QByteArray> ServiceModel::roleNames() const {
         {ZoomRole, "zoom"},
         {IconRole, "icon"},
         {BadgeTextRole, "badgeText"},
+        {NativeRole, "native"},
     };
 }
 

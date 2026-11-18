@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
-import Chatdock
+import Chathub
 
 // The column of services on the left: one button each with its unread
 // badge, and split view, light or dark, do-not-disturb and settings at the
@@ -221,7 +221,7 @@ Rectangle {
             Material.roundedScale: theme.radius
 
             MenuItem {
-                text: qsTr("Reload")
+                text: button.model.native ? qsTr("Restart %1").arg(button.model.name) : qsTr("Reload")
                 onTriggered: button.reloadRequested(button.index)
             }
             MenuItem {
@@ -236,14 +236,19 @@ Rectangle {
                 onTriggered: services.closeSplit()
             }
             MenuSeparator {}
+            // The desktop apps send their own notifications (set in the app).
             MenuItem {
                 text: qsTr("Notifications")
+                visible: !button.model.native
+                height: visible ? implicitHeight : 0
                 checkable: true
                 checked: button.model.notifications
                 onTriggered: services.setNotifications(button.index, checked)
             }
             MenuItem {
                 text: qsTr("Sound")
+                visible: !button.model.native
+                height: visible ? implicitHeight : 0
                 checkable: true
                 checked: button.model.sound
                 onTriggered: services.setSound(button.index, checked)

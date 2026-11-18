@@ -3,7 +3,7 @@
 #include <QLocalServer>
 #include <QObject>
 
-// Keeps one Chatdock per user. A second launch (from the app launcher, or a
+// Keeps one Chathub per user. A second launch (from the app launcher, or a
 // keybinding) asks the running one to show its window and exits.
 class SingleInstance : public QObject {
     Q_OBJECT

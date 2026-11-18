@@ -21,7 +21,7 @@ struct UnreadState {
     bool operator==(const UnreadState &other) const = default;
 };
 
-// The chat services Chatdock knows, their per-service settings, and their live
+// The chat services Chathub knows, their per-service settings, and their live
 // state (unread, asleep), as one list model for the sidebar and the stack of
 // web views. Settings are saved as they change.
 class ServiceModel : public QAbstractListModel {
@@ -56,15 +56,17 @@ public:
         ZoomRole,
         IconRole,
         BadgeTextRole,
+        NativeRole,
     };
 
     struct Spec {
         QString id, name, url, color;
         QStringList hosts;  // Hosts that stay inside the app; any other link opens in the browser.
+        bool native = false;  // The real desktop app runs inside Chathub instead of a web page.
     };
 
     // settingsPath is a file for QSettings (tests pass a temp file); empty
-    // means ~/.config/chatdock/settings.ini.
+    // means ~/.config/chathub/settings.ini.
     explicit ServiceModel(const QString &settingsPath = {}, const QString &userAgent = {},
                           QObject *parent = nullptr);
 

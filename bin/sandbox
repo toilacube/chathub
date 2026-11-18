@@ -1,0 +1,52 @@
+#!/bin/sh
+# Run Chathub with throwaway data, on a hidden Hyprland workspace, for tests:
+# its settings, web profiles and the apps' profiles all live in $DIR, never
+# signed in. A debug socket drives it without focusing the window.
+#   bin/sandbox start            build/chathub, apps start logged out
+#   bin/sandbox ctl eval <js>    evaluate in Main.qml (e.g. nativeHost.state('slack'))
+#   bin/sandbox ctl grab <png>   save a screenshot of the window
+#   bin/sandbox ctl click <x> <y> [right]
+#   bin/sandbox stop             quit Chathub and its apps, delete $DIR
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+DIR="${CHATHUB_SANDBOX:-/tmp/chathub-sandbox}"
+SOCK="$DIR/ctl.sock"
+
+ctl() {
+  python3 - "$SOCK" "$@" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+s.sendall((' '.join(sys.argv[2:]) + '\n').encode())
+buf = b''
+while not buf.endswith(b'\n.\n'):
+    d = s.recv(65536)
+    if not d: break
+    buf += d
+print(buf.decode()[:-3])
+PY
+}
+
+case "${1:-}" in
+  start)
+    mkdir -p "$DIR"
+    cat > "$DIR/run" <<RUN
+#!/bin/sh
+export XDG_CONFIG_HOME="$DIR/config" XDG_DATA_HOME="$DIR/data" XDG_CACHE_HOME="$DIR/cache"
+export CHATHUB_PROFILE_DIR="$DIR/apps" CHATHUB_WAYLAND_SOCKET=chathub-sandbox CHATHUB_DEBUG_SOCKET="$SOCK"
+export QT_FORCE_STDERR_LOGGING=1
+exec "$ROOT/build/chathub" > "$DIR/log" 2>&1
+RUN
+    chmod +x "$DIR/run"
+    rm -f "$SOCK"
+    hyprctl dispatch "hl.dsp.exec_cmd([[$DIR/run]], { workspace = '19 silent', float = true, size = '1280 820', render_unfocused = true })" >/dev/null
+    i=0; while [ ! -S "$SOCK" ] && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
+    [ -S "$SOCK" ] && echo "running; log in $DIR/log" || { echo "did not start; see $DIR/log"; exit 1; }
+    ;;
+  ctl) shift; ctl "$@" ;;
+  stop)
+    [ -S "$SOCK" ] && ctl eval "win.quitting = true, Qt.quit()" >/dev/null 2>&1 || true
+    i=0; while pgrep -f "^$ROOT/build/chathub" >/dev/null && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
+    rm -rf "$DIR"
+    ;;
+  *) sed -n '2,10p' "$0"; exit 2 ;;
+esac

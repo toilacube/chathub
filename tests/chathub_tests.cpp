@@ -8,11 +8,12 @@
 #include <QtTest>
 
 #include "googlesignin.h"
+#include "nativehost.h"
 #include "services.h"
 #include "theme.h"
 #include "translator.h"
 
-class ChatdockTests : public QObject {
+class ChathubTests : public QObject {
     Q_OBJECT
 
 private slots:
@@ -25,6 +26,7 @@ private slots:
         QTest::newRow("messenger capped") << "(20+) Messenger" << 20 << true;
         QTest::newRow("discord mentions") << "(2) Discord | #general" << 2 << true;
         QTest::newRow("x") << "(4) Home / X" << 4 << true;
+        QTest::newRow("telegram desktop") << "Telegram (12)" << 12 << true;
         QTest::newRow("discord dot") << "• Discord | Friends" << 0 << true;
         QTest::newRow("slack unread") << "* general - Acme - Slack" << 0 << true;
         QTest::newRow("slack mention") << "! general - Acme - Slack" << 0 << true;
@@ -142,7 +144,7 @@ private slots:
     {
         QTemporaryDir dir;
         const QString path = dir.filePath("settings.ini");
-        const int zalo = 0, slack = 1, messenger = 2, telegram = 4;
+        const int zalo = 0, slack = 1, telegram = 2, messenger = 3;
         {
             ServiceModel model(path);
             model.setCurrent(zalo);
@@ -205,7 +207,7 @@ private slots:
             const int slack = model.indexOf("slack");
             model.setNotifications(slack, false);
             model.setSound(slack, false);
-            model.setHibernate(model.indexOf("discord"), true);
+            model.setHibernate(model.indexOf("whatsapp"), true);
             model.setZoom(slack, 1.2);
             model.setCurrent(model.indexOf("telegram"));
             QVERIFY(!model.lightMode());
@@ -216,7 +218,7 @@ private slots:
         QCOMPARE(at("slack", ServiceModel::NotificationsRole).toBool(), false);
         QCOMPARE(at("slack", ServiceModel::SoundRole).toBool(), false);
         QCOMPARE(at("zalo", ServiceModel::NotificationsRole).toBool(), true);
-        QCOMPARE(at("discord", ServiceModel::HibernateRole).toBool(), true);
+        QCOMPARE(at("whatsapp", ServiceModel::HibernateRole).toBool(), true);
         QCOMPARE(at("slack", ServiceModel::ZoomRole).toDouble(), 1.2);
         QCOMPARE(model.current(), model.indexOf("telegram"));
         QVERIFY(model.lightMode());
@@ -305,15 +307,55 @@ private slots:
         QCOMPARE(model.data(model.index(1), ServiceModel::SleepingRole).toBool(), false);
     }
 
+    void findsTheDesktopApps()
+    {
+        // Apps unpacked under ~/.local/share are found even with another
+        // XDG_DATA_HOME; a profile dir keeps every app's data under it.
+        QTemporaryDir home;
+        QDir(home.path()).mkpath(".local/share/telegram/Telegram");
+        QDir(home.path()).mkpath(".local/share/slack-desktop");
+        write(home.path() + "/.local/share/telegram/Telegram/Telegram", "");
+        write(home.path() + "/.local/share/slack-desktop/slack", "");
+        QProcessEnvironment env;
+        env.insert("HOME", home.path());
+        env.insert("XDG_DATA_HOME", home.path() + "/elsewhere");
+        env.insert("CHATHUB_PROFILE_DIR", "/p");
+        QHash<QString, NativeHost::App> apps;
+        for (const auto &app : NativeHost::apps(env))
+            apps.insert(app.id, app);
+
+        QCOMPARE(apps.value("telegram").program, home.path() + "/.local/share/telegram/Telegram/Telegram");
+        QCOMPARE(apps.value("telegram").args, QStringList({"-workdir", "/p/telegram"}));
+        QVERIFY(apps.value("telegram").missing.isEmpty());
+        QVERIFY(apps.value("slack").args.contains("--user-data-dir=/p/slack"));
+        QVERIFY(apps.value("slack").args.contains("--wayland-text-input-version=3"));
+        // Zalo is not installed in this home (unless system-wide).
+        if (!QFileInfo::exists("/usr/bin/zalo"))
+            QVERIFY(!apps.value("zalo").missing.isEmpty());
+        QCOMPARE(apps.value("zalo").env.value("ZALO_API_SOCKET"), QString("/p/zalo/api.sock"));
+
+        // CHATHUB_APP_<ID> replaces an app's command.
+        env.insert("CHATHUB_APP_ZALO", "/bin/sleep \"a b\"");
+        for (const auto &app : NativeHost::apps(env))
+            if (app.id == "zalo") {
+                QCOMPARE(app.program, QString("/bin/sleep"));
+                QCOMPARE(app.args, QStringList({"a b"}));
+                QVERIFY(app.missing.isEmpty());
+            }
+        QCOMPARE(NativeHost::socketNameFor(env), QString("chathub-user"));
+    }
+
     void keepsServiceLinksInside()
     {
         QTemporaryDir dir;
         ServiceModel model(dir.filePath("settings.ini"));
-        const int slack = model.indexOf("slack"), messenger = model.indexOf("messenger");
-        QVERIFY(model.keepsInside(slack, QUrl("https://acme.slack.com/archives/C1")));
-        QVERIFY(model.keepsInside(slack, QUrl("https://accounts.google.com/o/oauth2")));
-        QVERIFY(!model.keepsInside(slack, QUrl("https://github.com/acme")));
-        QVERIFY(!model.keepsInside(slack, QUrl("https://notslack.com/")));
+        const int whatsapp = model.indexOf("whatsapp"), messenger = model.indexOf("messenger");
+        QVERIFY(model.keepsInside(whatsapp, QUrl("https://web.whatsapp.com/")));
+        QVERIFY(model.keepsInside(whatsapp, QUrl("https://accounts.google.com/o/oauth2")));
+        QVERIFY(!model.keepsInside(whatsapp, QUrl("https://github.com/acme")));
+        QVERIFY(!model.keepsInside(whatsapp, QUrl("https://notwhatsapp.com/")));
+        // The desktop apps open their links themselves.
+        QVERIFY(!model.keepsInside(model.indexOf("slack"), QUrl("https://acme.slack.com/")));
         QVERIFY(model.keepsInside(messenger, QUrl("https://www.facebook.com/messages/t/1")));
         QVERIFY(model.keepsInside(messenger, QUrl("about:blank")));
         // X's shortened links lead elsewhere, so they open in the browser.
@@ -380,5 +422,5 @@ private:
     }
 };
 
-QTEST_MAIN(ChatdockTests)
-#include "chatdock_tests.moc"
+QTEST_MAIN(ChathubTests)
+#include "chathub_tests.moc"

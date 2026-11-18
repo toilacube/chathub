@@ -1,18 +1,90 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
-import Chatdock
+import Chathub
 import QtQuick.Layouts
+import QtWayland.Compositor
+import QtWayland.Compositor.XdgShell
 
-ApplicationWindow {
+// Chathub is a small Wayland compositor: Telegram, Slack and Zalo run as its
+// clients (see NativeHost) and draw into its one window, next to the web chats.
+HubCompositor {
+    id: comp
+    socketName: nativeHost.socketName
+    retainedSelection: true
+    // Clients share GPU buffers through linux-dmabuf (see main.cpp).
+    useHardwareIntegrationExtension: false
+    Component.onCompleted: nativeHost.attach(comp, win)
+
+    // Every app window and popup in the scene, to find a popup's parent.
+    property var surfaceItems: []
+
+    function track(item) {
+        surfaceItems = surfaceItems.concat([item])
+        item.surfaceDestroyed.connect(() => surfaceItems = surfaceItems.filter(i => i !== item))
+    }
+
+    XdgShell {
+        onToplevelCreated: (toplevel, xdgSurface) => {
+            const id = nativeHost.serviceForClient(xdgSurface.surface.client.processId)
+            const row = services.indexOf(id)
+            const pane = row >= 0 ? views.itemAt(row) : null
+            if (!pane || !pane.view || !pane.view.addToplevel) {
+                console.warn("Chathub: a window from an unknown client", xdgSurface.surface.client.processId)
+                return
+            }
+            comp.track(pane.view.addToplevel(xdgSurface, toplevel))
+        }
+        onPopupCreated: (popup, xdgSurface) => {
+            const parentItem = comp.surfaceItems.find(i => i.shellSurface === popup.parentXdgSurface)
+            if (parentItem)
+                comp.track(popupComponent.createObject(parentItem, { shellSurface: xdgSurface, popup: popup }))
+        }
+    }
+    XdgDecorationManagerV1 { preferredMode: XdgToplevel.ServerSideDecoration }
+    // Typing with an input method: text-input v3 for Slack (Chromium), Qt's
+    // own protocol and v2 for the others.
+    TextInputManagerV3 {}
+    TextInputManager {}
+    QtTextInputMethodManager {}
+    IdleInhibitManagerV1 {}
+
+    // Menus and tooltips. Qt reports where the app asked for the popup
+    // (unconstrainedPosition, in surface units relative to the parent's window
+    // geometry); item units are surface units * f.
+    Component {
+        id: popupComponent
+        HubSurfaceItem {
+            property var popup
+            readonly property real f: parent && parent.surface && parent.surface.destinationSize.width > 0
+                                      ? parent.width / parent.surface.destinationSize.width : 1
+            autoCreatePopupItems: false
+            x: popup ? f * (popup.unconstrainedPosition.x + (parent.shellSurface ? parent.shellSurface.windowGeometry.x : 0)
+                            - (shellSurface && shellSurface.windowGeometry ? shellSurface.windowGeometry.x : 0)) : 0
+            y: popup ? f * (popup.unconstrainedPosition.y + (parent.shellSurface ? parent.shellSurface.windowGeometry.y : 0)
+                            - (shellSurface && shellSurface.windowGeometry ? shellSurface.windowGeometry.y : 0)) : 0
+            z: 100
+            onSurfaceDestroyed: destroy()
+        }
+    }
+
+    WaylandOutput {
+        id: output
+        sizeFollowsWindow: true
+        // An integer scale (Qt's compositor has no fractional scaling): on a
+        // 1.25x monitor the apps draw at 2x and the scene scales them down.
+        scaleFactor: Math.ceil(win.devicePixelRatio)
+
+    window: ApplicationWindow {
     id: win
+    objectName: "chathubWindow"
 
     width: 1280
     height: 820
     minimumWidth: 720
     minimumHeight: 480
     visible: !startHidden
-    title: services.totalUnread > 0 ? "(%1) Chatdock".arg(services.totalUnread) : "Chatdock"
+    title: services.totalUnread > 0 ? "(%1) Chathub".arg(services.totalUnread) : "Chathub"
     color: Colors.window
 
     Material.theme: Colors.light ? Material.Light : Material.Dark
@@ -31,8 +103,15 @@ ApplicationWindow {
         return views.itemAt(services.current)
     }
 
+    // Reload and zoom are the web views'; in a desktop app those keys are the
+    // app's own (Ctrl+= zooms Slack, Ctrl+R is Telegram's...).
+    readonly property bool currentNative: {
+        const view = views.count > services.current ? views.itemAt(services.current) : null
+        return view ? view.model.native === true : false
+    }
+
     // Closing hides the window; the chats keep running in the background so
-    // their notifications still arrive. Launching Chatdock again shows it.
+    // their notifications still arrive. Launching Chathub again shows it.
     onClosing: function(close) {
         if (!win.quitting) {
             close.accepted = false
@@ -63,10 +142,10 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+\\"; context: Qt.ApplicationShortcut; onActivated: services.toggleSplit() }
     Shortcut { sequences: ["Ctrl+Tab", "Ctrl+PgDown"]; context: Qt.ApplicationShortcut; onActivated: services.step(1) }
     Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab", "Ctrl+PgUp"]; context: Qt.ApplicationShortcut; onActivated: services.step(-1) }
-    Shortcut { sequences: ["Ctrl+R", "F5"]; context: Qt.ApplicationShortcut; onActivated: win.currentView().reload() }
-    Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; context: Qt.ApplicationShortcut; onActivated: win.currentView().zoomBy(0.1) }
-    Shortcut { sequence: "Ctrl+-"; context: Qt.ApplicationShortcut; onActivated: win.currentView().zoomBy(-0.1) }
-    Shortcut { sequence: "Ctrl+0"; context: Qt.ApplicationShortcut; onActivated: win.currentView().zoomBy(0) }
+    Shortcut { enabled: !win.currentNative; sequences: ["Ctrl+R", "F5"]; context: Qt.ApplicationShortcut; onActivated: win.currentView().reload() }
+    Shortcut { enabled: !win.currentNative; sequences: ["Ctrl+=", "Ctrl++"]; context: Qt.ApplicationShortcut; onActivated: win.currentView().zoomBy(0.1) }
+    Shortcut { enabled: !win.currentNative; sequence: "Ctrl+-"; context: Qt.ApplicationShortcut; onActivated: win.currentView().zoomBy(-0.1) }
+    Shortcut { enabled: !win.currentNative; sequence: "Ctrl+0"; context: Qt.ApplicationShortcut; onActivated: win.currentView().zoomBy(0) }
 
     Repeater {
         model: 9
@@ -119,8 +198,9 @@ ApplicationWindow {
                     id: views
                     model: services
 
-                    delegate: ServiceView {
+                    delegate: ServicePane {
                         id: view
+                        outputScale: output.scaleFactor
                         readonly property bool onLeft: content.split && index === services.splitLeft
                         readonly property bool onRight: content.split && index === services.splitRight
 
@@ -180,4 +260,6 @@ ApplicationWindow {
 
     SettingsDialog { id: settings; objectName: "settings" }
     HelpOverlay { id: help; objectName: "help" }
+    }
+    }
 }

@@ -60,19 +60,19 @@ void Notifier::present(const QString &serviceId, const QString &serviceName, QOb
 }
 
 void Notifier::notice(const QString &serviceId, const QString &title, const QString &body) {
-    send(serviceId, "Chatdock", title, body, QString(), 0, nullptr);
+    send(serviceId, "Chathub", title, body, QString(), 0, nullptr);
 }
 
 void Notifier::send(const QString &serviceId, const QString &appName, const QString &title, const QString &body,
                     const QString &iconPath, uint replaces, QWebEngineNotification *notification) {
-    QVariantMap hints{{"desktop-entry", "chatdock"}};
+    QVariantMap hints{{"desktop-entry", "chathub"}};
     if (!iconPath.isEmpty())
         hints.insert("image-path", iconPath);
 
     QDBusMessage message = QDBusMessage::createMethodCall(kService, kPath, kInterface, "Notify");
     // Notification servers read the body as light markup, so a message that
     // contains "<" must not be taken for a tag.
-    message << appName << replaces << (iconPath.isEmpty() ? QString("chatdock") : iconPath) << title
+    message << appName << replaces << (iconPath.isEmpty() ? QString("chathub") : iconPath) << title
             << body.toHtmlEscaped() << QStringList{"default", tr("Open")} << hints << int(-1);
 
     auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(message), this);
@@ -82,7 +82,7 @@ void Notifier::send(const QString &serviceId, const QString &appName, const QStr
         watcher->deleteLater();
         QDBusPendingReply<uint> reply = *watcher;
         if (reply.isError()) {
-            qWarning("chatdock: notification failed: %s", qPrintable(reply.error().message()));
+            qWarning("chathub: notification failed: %s", qPrintable(reply.error().message()));
             return;
         }
         m_shown.insert(reply.value(), {serviceId, guard});

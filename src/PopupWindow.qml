@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Window
 import QtWebEngine
-import Chatdock
+import Chathub
 
 // A window a service opens itself: a sign-in pop-up, a call, a document. It
 // shares the service's profile so a login made here counts in the main view.

@@ -19,7 +19,7 @@ public:
     // The notification stays alive until the desktop or the page closes it,
     // so a click can still reach the page.
     Q_INVOKABLE void present(const QString &serviceId, const QString &serviceName, QObject *notification);
-    // A plain notice of Chatdock's own, such as a finished download.
+    // A plain notice of Chathub's own, such as a finished download.
     Q_INVOKABLE void notice(const QString &serviceId, const QString &title, const QString &body);
 
 signals:

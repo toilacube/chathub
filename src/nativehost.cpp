@@ -1,0 +1,537 @@
+#include "nativehost.h"
+
+#include "services.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QHoverEvent>
+#include <QQuickWindow>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QWaylandSeat>
+#include <QWaylandSurface>
+#include <QWaylandView>
+
+NativeHost *HubCompositor::host = nullptr;
+
+namespace {
+
+QString firstExisting(const QStringList &paths) {
+    for (const QString &p : paths)
+        if (QFileInfo(p).isFile())
+            return p;
+    return {};
+}
+
+}  // namespace
+
+QVector<NativeHost::App> NativeHost::apps(const QProcessEnvironment &env) {
+    const QString home = env.value("HOME", QDir::homePath());
+    const QString profiles = env.value("CHATHUB_PROFILE_DIR");
+    // Apps unpacked for the user live in ~/.local/share, also when Chathub
+    // runs with its own XDG_DATA_HOME (bin/sandbox).
+    QStringList data{home + "/.local/share"};
+    if (const QString xdg = env.value("XDG_DATA_HOME"); !xdg.isEmpty() && xdg != data.first())
+        data.prepend(xdg);
+    auto inData = [&data](const QStringList &relative) {
+        QStringList out;
+        for (const QString &dir : data)
+            for (const QString &r : relative)
+                out << dir + "/" + r;
+        return out;
+    };
+    const QString icons = "icons/hicolor/512x512/apps/";
+    QVector<App> out;
+
+    // Telegram Desktop, the official build from telegram.org (it updates itself).
+    App telegram{"telegram", firstExisting(inData({"telegram/Telegram/Telegram"}) << "/usr/bin/telegram-desktop"), {}, {}, {}, {}};
+    telegram.env.insert("QT_QPA_PLATFORM", "wayland");
+    if (!profiles.isEmpty())
+        telegram.args << "-workdir" << profiles + "/telegram";
+    telegram.icon = firstExisting(inData({"icons/hicolor/256x256/apps/org.telegram.desktop.png", icons + "telegram.png"})
+                                  << "/usr/share/icons/hicolor/512x512/apps/org.telegram.desktop.png"
+                                  << "/usr/share/icons/hicolor/256x256/apps/telegram.png");
+    if (telegram.program.isEmpty())
+        telegram.missing = QCoreApplication::translate("NativeHost", "Telegram Desktop is not installed. Get it from telegram.org into ~/.local/share/telegram, or install telegram-desktop.");
+    out << telegram;
+
+    // Slack's official app (slack.com's .deb unpacked into ~/.local/share/slack-desktop).
+    App slack{"slack", firstExisting(inData({"slack-desktop/slack"}) << "/usr/lib/slack/slack"), {}, {}, {}, {}};
+    slack.args << "--ozone-platform=wayland" << "--enable-wayland-ime" << "--wayland-text-input-version=3";
+    if (!profiles.isEmpty())
+        slack.args << "--user-data-dir=" + profiles + "/slack";
+    slack.icon = firstExisting(inData({icons + "slack.png"}) << "/usr/share/pixmaps/slack.png");
+    if (slack.program.isEmpty())
+        slack.missing = QCoreApplication::translate("NativeHost", "The Slack app is not installed. Unpack slack.com's .deb into ~/.local/share/slack-desktop, or install slack-desktop.");
+    out << slack;
+
+    // Zalo for Linux (~/Work/zalo-linux), through its launcher.
+    App zalo{"zalo", firstExisting({home + "/.local/bin/zalo", "/usr/bin/zalo"}), {}, {}, {}, {}};
+    if (!profiles.isEmpty()) {
+        zalo.env.insert("XDG_CONFIG_HOME", profiles + "/zalo");  // Zalo keeps its data in $XDG_CONFIG_HOME/ZaloData
+        zalo.env.insert("ZALO_API_SOCKET", profiles + "/zalo/api.sock");  // not zalo-cli's
+    }
+    zalo.icon = firstExisting(inData({icons + "zalo-linux.png"}) << "/usr/share/icons/hicolor/512x512/apps/zalo-linux.png");
+    if (zalo.program.isEmpty())
+        zalo.missing = QCoreApplication::translate("NativeHost", "Zalo for Linux is not installed (zalo-linux: bin/install-user).");
+    out << zalo;
+
+    // For tests and experiments: CHATHUB_APP_<ID>="program arg..." replaces an app.
+    for (App &app : out) {
+        const QString override = env.value("CHATHUB_APP_" + app.id.toUpper());
+        if (override.isEmpty())
+            continue;
+        QStringList parts = QProcess::splitCommand(override);
+        app.program = parts.takeFirst();
+        app.args = parts;
+        app.missing.clear();
+    }
+    return out;
+}
+
+QString NativeHost::socketNameFor(const QProcessEnvironment &env) {
+    return env.value("CHATHUB_WAYLAND_SOCKET", QString("chathub-%1").arg(env.value("USER", "user")));
+}
+
+NativeHost::NativeHost(ServiceModel *services, QObject *parent)
+    : QObject(parent), m_services(services) {
+    const auto env = QProcessEnvironment::systemEnvironment();
+    m_socketName = socketNameFor(env);
+    for (const App &app : apps(env))
+        m_apps.insert(app.id, app);
+    HubCompositor::host = this;
+}
+
+NativeHost::~NativeHost() {
+    stopAll();
+    if (HubCompositor::host == this)
+        HubCompositor::host = nullptr;
+}
+
+void NativeHost::attach(QObject *compositor, QObject *window) {
+    m_compositor = qobject_cast<QWaylandCompositor *>(compositor);
+    m_window = qobject_cast<QQuickWindow *>(window);
+
+    for (const App &app : std::as_const(m_apps)) {
+        const int row = m_services->indexOf(app.id);
+        if (row >= 0 && !app.icon.isEmpty())
+            m_services->setIcon(row, QUrl::fromLocalFile(app.icon));
+    }
+
+    // Copies on the desktop reach the apps. wl-paste uses the data-control
+    // protocol, so it hears them while Chathub's window is not focused.
+    m_clipboardWatch.setProgram("wl-paste");
+    m_clipboardWatch.setArguments({"--watch", "echo", "changed"});
+    connect(&m_clipboardWatch, &QProcess::readyReadStandardOutput, this, [this] {
+        m_clipboardWatch.readAllStandardOutput();
+        if (!m_ignoreHostChange)
+            pullHostClipboard();
+        m_ignoreHostChange = false;
+    });
+    m_clipboardWatch.start();
+
+    connect(m_services, &QAbstractItemModel::dataChanged, this, [this] { syncWithModel(); });
+    connect(qApp, &QCoreApplication::aboutToQuit, this, &NativeHost::stopAll);
+    syncWithModel();
+}
+
+// Enabled, awake services run; disabled or sleeping ones do not.
+void NativeHost::syncWithModel() {
+    if (m_quitting)
+        return;
+    for (const App &app : std::as_const(m_apps)) {
+        const int row = m_services->indexOf(app.id);
+        if (row < 0)
+            continue;
+        const QModelIndex index = m_services->index(row);
+        const bool wanted = index.data(ServiceModel::EnabledRole).toBool()
+                            && !index.data(ServiceModel::SleepingRole).toBool();
+        const QString s = state(app.id);
+        if (wanted && (s == "stopped"))
+            start(app.id);
+        else if (!wanted && (s == "running" || s == "starting"))
+            stop(app.id);
+    }
+}
+
+QString NativeHost::state(const QString &id) const {
+    if (!m_apps.contains(id))
+        return {};
+    if (!m_apps.value(id).missing.isEmpty())
+        return "missing";
+    return m_running.value(id).state;
+}
+
+QString NativeHost::message(const QString &id) const {
+    if (!m_apps.value(id).missing.isEmpty())
+        return m_apps.value(id).missing;
+    return m_running.value(id).message;
+}
+
+void NativeHost::setState(const QString &id, const QString &state, const QString &message) {
+    Running &r = m_running[id];
+    if (r.state == state && r.message == message)
+        return;
+    r.state = state;
+    r.message = message;
+    emit stateChanged(id);
+}
+
+QString NativeHost::wrapperDir() {
+    // Apps inside Chathub see its display; links they open must go to the
+    // desktop's browser, so xdg-open is wrapped to use the desktop's display.
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/chathub/bin";
+    QDir().mkpath(dir);
+    const QString real = QStandardPaths::findExecutable("xdg-open");
+    QFile f(dir + "/xdg-open");
+    if (!real.isEmpty() && f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(QString("#!/bin/sh\n"
+                        "# Written by Chathub: open links from its apps on the desktop.\n"
+                        "WAYLAND_DISPLAY=\"$CHATHUB_HOST_WAYLAND_DISPLAY\" exec '%1' \"$@\"\n")
+                    .arg(real)
+                    .toUtf8());
+        f.close();
+        f.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    }
+    return dir;
+}
+
+QProcessEnvironment NativeHost::environmentFor(const App &app) {
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("CHATHUB_HOST_WAYLAND_DISPLAY", env.value("WAYLAND_DISPLAY"));
+    env.insert("WAYLAND_DISPLAY", m_socketName);
+    env.insert("XDG_SESSION_TYPE", "wayland");
+    env.insert("GDK_BACKEND", "wayland");
+    for (const char *name : {"DISPLAY", "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID",
+                             "QT_SCALE_FACTOR_ROUNDING_POLICY", "QT_WAYLAND_HARDWARE_INTEGRATION",
+                             "QSG_RENDER_LOOP", "QT_QPA_PLATFORM"})
+        env.remove(name);
+    env.insert("PATH", wrapperDir() + ":" + env.value("PATH"));
+    for (auto it = app.env.cbegin(); it != app.env.cend(); ++it) {
+        if (it.value().isEmpty())
+            env.remove(it.key());
+        else
+            env.insert(it.key(), it.value());
+    }
+    return env;
+}
+
+void NativeHost::start(const QString &id) {
+    if (!m_apps.contains(id) || m_quitting)
+        return;
+    const App &app = m_apps.value(id);
+    if (!app.missing.isEmpty()) {
+        emit stateChanged(id);
+        return;
+    }
+    Running &r = m_running[id];
+    if (r.process && r.process->state() != QProcess::NotRunning)
+        return;
+
+    const QProcessEnvironment env = environmentFor(app);
+    for (const QString &arg : app.args)
+        if (arg.startsWith("--user-data-dir="))
+            QDir().mkpath(arg.mid(16));
+    if (app.args.contains("-workdir"))
+        QDir().mkpath(app.args.value(app.args.indexOf("-workdir") + 1));
+    if (env.contains("XDG_CONFIG_HOME"))
+        QDir().mkpath(env.value("XDG_CONFIG_HOME"));
+
+    auto *p = new QProcess(this);
+    p->setProgram(app.program);
+    p->setArguments(app.args);
+    p->setProcessEnvironment(env);
+    p->setProcessChannelMode(QProcess::MergedChannels);
+    connect(p, &QProcess::readyRead, this, [this, id, p] {
+        QByteArray &out = m_running[id].output;
+        out += p->readAll();
+        if (out.size() > 8192)
+            out = out.right(8192);
+    });
+    connect(p, &QProcess::finished, this, [this, id, p](int code, QProcess::ExitStatus status) {
+        p->deleteLater();
+        finished(id, code, status);
+    });
+    connect(p, &QProcess::errorOccurred, this, [this, id, p](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) {
+            setState(id, "crashed", tr("Could not start %1: %2").arg(p->program(), p->errorString()));
+            p->deleteLater();
+        }
+    });
+    r.process = p;
+    r.stopping = false;
+    r.output.clear();
+    r.startedAt.start();
+    setState(id, "starting");
+    p->start();
+    // An app that is still up after a few seconds counts as running.
+    QTimer::singleShot(8000, this, [this, id, p] {
+        Running &now = m_running[id];
+        if (now.process == p && p->state() == QProcess::Running && now.state == "starting") {
+            now.quickExits = 0;
+            setState(id, "running");
+        }
+    });
+}
+
+void NativeHost::finished(const QString &id, int code, QProcess::ExitStatus status) {
+    Running &r = m_running[id];
+    const bool quick = r.startedAt.isValid() && r.startedAt.elapsed() < 8000;
+    const QString tail = QString::fromUtf8(r.output).trimmed().split('\n').mid(-6).join('\n');
+    if (r.stopping || m_quitting) {
+        setState(id, "stopped");
+        return;
+    }
+    if (quick && status == QProcess::NormalExit && code == 0) {
+        // Telegram and Slack hand over to a copy already running and exit.
+        setState(id, "elsewhere",
+                 tr("%1 is already open outside Chathub. Quit it there, then start it here.").arg(m_services->index(m_services->indexOf(id)).data(ServiceModel::NameRole).toString()));
+        return;
+    }
+    if (quick && tail.contains("zalo-cli stop")) {
+        setState(id, "elsewhere", tr("Zalo is running in the background for zalo-cli. Stop it first (zalo-cli stop), then start it here."));
+        return;
+    }
+    // Crashed: start again, unless it keeps dying right away.
+    r.quickExits = quick ? r.quickExits + 1 : 0;
+    if (r.quickExits >= 3) {
+        setState(id, "crashed", tr("It keeps quitting (exit %1).").arg(code) + (tail.isEmpty() ? QString() : "\n\n" + tail));
+        return;
+    }
+    setState(id, "crashed", tr("It quit (exit %1); starting it again.").arg(code));
+    QTimer::singleShot(2000, this, [this, id] {
+        if (state(id) == "crashed")
+            start(id);
+    });
+}
+
+void NativeHost::stop(const QString &id) {
+    Running &r = m_running[id];
+    if (!r.process || r.process->state() == QProcess::NotRunning) {
+        setState(id, "stopped");
+        return;
+    }
+    r.stopping = true;
+    QPointer<QProcess> p = r.process;
+    p->terminate();
+    QTimer::singleShot(5000, this, [p] {
+        if (p && p->state() != QProcess::NotRunning)
+            p->kill();
+    });
+}
+
+void NativeHost::restart(const QString &id) {
+    Running &r = m_running[id];
+    r.quickExits = 0;
+    if (r.process && r.process->state() != QProcess::NotRunning) {
+        QPointer<QProcess> p = r.process;
+        r.stopping = true;
+        connect(p, &QProcess::finished, this, [this, id] { QTimer::singleShot(300, this, [this, id] { start(id); }); });
+        p->terminate();
+        QTimer::singleShot(5000, this, [p] {
+            if (p && p->state() != QProcess::NotRunning)
+                p->kill();
+        });
+    } else {
+        start(id);
+    }
+}
+
+void NativeHost::reopen(const QString &id) {
+    const Running &r = m_running.value(id);
+    if (!r.process || r.process->state() == QProcess::NotRunning)
+        return start(id);
+    const App &app = m_apps.value(id);
+    QProcess p;
+    p.setProgram(app.program);
+    p.setArguments(app.args);
+    p.setProcessEnvironment(environmentFor(app));
+    p.setStandardOutputFile(QProcess::nullDevice());
+    p.setStandardErrorFile(QProcess::nullDevice());
+    p.startDetached();
+}
+
+void NativeHost::stopAll() {
+    m_quitting = true;
+    m_clipboardWatch.kill();
+    m_clipboardWatch.waitForFinished(1000);
+    QList<QProcess *> live;
+    for (Running &r : m_running)
+        if (r.process && r.process->state() != QProcess::NotRunning) {
+            r.stopping = true;
+            r.process->terminate();
+            live << r.process;
+        }
+    for (QProcess *p : live)
+        if (!p->waitForFinished(4000))
+            p->kill();
+}
+
+QString NativeHost::serviceForClient(qint64 pid) const {
+    for (qint64 p = pid; p > 1;) {
+        for (auto it = m_running.cbegin(); it != m_running.cend(); ++it)
+            if (it.value().process && it.value().process->processId() == p)
+                return it.key();
+        QFile f(QString("/proc/%1/stat").arg(p));
+        if (!f.open(QIODevice::ReadOnly))
+            break;
+        const QString stat = QString::fromLatin1(f.readAll());
+        p = stat.mid(stat.lastIndexOf(')') + 2).split(' ').value(1).toLongLong();
+    }
+    return {};
+}
+
+void NativeHost::clearKeyboardFocus() {
+    if (m_compositor && m_compositor->defaultSeat())
+        m_compositor->defaultSeat()->setKeyboardFocus(nullptr);
+}
+
+// ---- clipboard ----
+
+void NativeHost::selectionFromClient(QMimeData *mime) {
+    if (!mime)
+        return;
+    QString type;
+    QByteArray data;
+    for (const QString &f : mime->formats())
+        if (f.startsWith("image/")) {
+            type = f;
+            data = mime->data(f);
+            break;
+        }
+    if (type.isEmpty() && mime->hasText()) {
+        type = "text/plain;charset=utf-8";
+        data = mime->text().toUtf8();
+    }
+    if (type.isEmpty())
+        return;
+    // Giving the apps the desktop's clipboard comes back here as a client
+    // selection; sending it to the desktop again would loop.
+    if (m_pulling || data == m_lastFromHost)
+        return;
+    m_ignoreHostChange = true;
+    auto *p = new QProcess(this);
+    connect(p, &QProcess::finished, p, &QObject::deleteLater);
+    p->start("wl-copy", {"--type", type});
+    p->write(data);
+    p->closeWriteChannel();
+}
+
+void NativeHost::pullHostClipboard() {
+    if (!m_compositor)
+        return;
+    QProcess list;
+    list.start("wl-paste", {"--list-types"});
+    list.waitForFinished(2000);
+    const QStringList types = QString::fromUtf8(list.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
+    QMimeData mime;
+    QString image;
+    bool text = false;
+    for (const QString &t : types) {
+        if (t.startsWith("image/") && image.isEmpty())
+            image = t;
+        if (t == "text/plain;charset=utf-8" || t == "text/plain" || t == "UTF8_STRING")
+            text = true;
+    }
+    // Offer the formats apps paste from: one image type, plain text, and
+    // file lists; each read once from the desktop.
+    auto read = [](const QString &type) {
+        QProcess get;
+        get.start("wl-paste", {"--no-newline", "--type", type});
+        get.waitForFinished(3000);
+        return get.readAllStandardOutput();
+    };
+    if (!image.isEmpty()) {
+        mime.setData(image, read(image));
+        m_lastFromHost = mime.data(image);
+    }
+    if (types.contains("text/uri-list"))
+        mime.setData("text/uri-list", read("text/uri-list"));
+    if (text) {
+        const QByteArray utf8 = read(types.contains("text/plain;charset=utf-8") ? "text/plain;charset=utf-8" : "text/plain");
+        mime.setData("text/plain;charset=utf-8", utf8);
+        mime.setData("text/plain", utf8);
+        if (image.isEmpty())
+            m_lastFromHost = utf8;
+    }
+    if (mime.formats().isEmpty())
+        return;
+    m_pulling = true;
+    m_compositor->overrideSelection(&mime);
+    m_pulling = false;
+}
+
+void HubCompositor::retainedSelectionReceived(QMimeData *mime) {
+    if (host)
+        host->selectionFromClient(mime);
+}
+
+// ---- surface item ----
+
+HubSurfaceItem::HubSurfaceItem() {
+    setAcceptHoverEvents(true);
+    setAcceptedMouseButtons(Qt::AllButtons);
+}
+
+QPointF HubSurfaceItem::toSurface(const QPointF &p) const {
+    if (!surface() || surface()->destinationSize().isEmpty() || width() <= 0 || height() <= 0)
+        return p;
+    return QPointF(p.x() * surface()->destinationSize().width() / width(),
+                   p.y() * surface()->destinationSize().height() / height());
+}
+
+bool HubSurfaceItem::live() const {
+    return surface() && inputEventsEnabled();
+}
+
+void HubSurfaceItem::moveTo(const QPointF &itemPos, const QPointF &scenePos) {
+    compositor()->defaultSeat()->sendMouseMoveEvent(view(), toSurface(itemPos), scenePos);
+}
+
+void HubSurfaceItem::hoverEnterEvent(QHoverEvent *e) {
+    if (!live())
+        return e->ignore();
+    moveTo(e->position(), e->scenePosition());
+}
+
+void HubSurfaceItem::hoverMoveEvent(QHoverEvent *e) {
+    if (!live())
+        return e->ignore();
+    moveTo(e->position(), e->scenePosition());
+}
+
+void HubSurfaceItem::mouseMoveEvent(QMouseEvent *e) {
+    if (!live())
+        return e->ignore();
+    moveTo(e->position(), e->scenePosition());
+}
+
+void HubSurfaceItem::mousePressEvent(QMouseEvent *e) {
+    if (!live())
+        return e->ignore();
+    if (focusOnClick())
+        takeFocus(compositor()->defaultSeat());
+    forceActiveFocus();
+    moveTo(e->position(), e->scenePosition());
+    compositor()->defaultSeat()->sendMousePressEvent(e->button());
+    e->accept();
+}
+
+void HubSurfaceItem::mouseReleaseEvent(QMouseEvent *e) {
+    if (!live())
+        return e->ignore();
+    compositor()->defaultSeat()->sendMouseReleaseEvent(e->button());
+    e->accept();
+}
+
+void HubSurfaceItem::wheelEvent(QWheelEvent *e) {
+    if (!live())
+        return e->ignore();
+    if (e->angleDelta().y())
+        compositor()->defaultSeat()->sendMouseWheelEvent(Qt::Vertical, e->angleDelta().y());
+    if (e->angleDelta().x())
+        compositor()->defaultSeat()->sendMouseWheelEvent(Qt::Horizontal, e->angleDelta().x());
+    e->accept();
+}

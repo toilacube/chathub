@@ -1,0 +1,141 @@
+#pragma once
+
+#include <QElapsedTimer>
+#include <QHash>
+#include <QMimeData>
+#include <QObject>
+#include <QPointer>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QWaylandQuickCompositor>
+#include <QWaylandQuickShellSurfaceItem>
+
+class ServiceModel;
+class QQuickWindow;
+class QWaylandSurface;
+
+// Chathub is a small Wayland compositor: the real desktop apps (Telegram,
+// Slack, Zalo) run as its clients and draw into its window. NativeHost starts
+// and supervises those apps, tells which app a new window belongs to, and
+// bridges the clipboard with the desktop.
+class NativeHost : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString socketName READ socketName CONSTANT)
+
+public:
+    struct App {
+        QString id;
+        QString program;
+        QStringList args;
+        QHash<QString, QString> env;  // added; an empty value removes the variable
+        QString icon;                 // a file, for the sidebar
+        QString missing;              // why it cannot start, when it cannot
+    };
+
+    // What runs for each native service. $CHATHUB_PROFILE_DIR, when set, gives
+    // each app a throwaway profile under it (for tests).
+    static QVector<App> apps(const QProcessEnvironment &env);
+
+    // Wayland socket name of the compositor (unique per user and display).
+    static QString socketNameFor(const QProcessEnvironment &env);
+
+    explicit NativeHost(ServiceModel *services, QObject *parent = nullptr);
+    ~NativeHost() override;
+
+    QString socketName() const { return m_socketName; }
+
+    // Called by Main.qml once the compositor and its window exist.
+    Q_INVOKABLE void attach(QObject *compositor, QObject *window);
+    // The service id of the app that owns a client (by process, through its
+    // parents), or "" for an unknown client.
+    Q_INVOKABLE QString serviceForClient(qint64 pid) const;
+    Q_INVOKABLE bool isNative(const QString &id) const { return m_apps.contains(id); }
+    // "starting", "running", "stopped", "elsewhere" (another copy runs outside
+    // Chathub), "missing" (not installed), "crashed".
+    Q_INVOKABLE QString state(const QString &id) const;
+    Q_INVOKABLE QString message(const QString &id) const;
+    Q_INVOKABLE void start(const QString &id);
+    Q_INVOKABLE void stop(const QString &id);
+    Q_INVOKABLE void restart(const QString &id);
+    // Runs the app once more: Telegram and Slack then show the window of the
+    // copy already running (after it was closed to the tray).
+    Q_INVOKABLE void reopen(const QString &id);
+    // Keyboard focus for the apps only while Chathub's window is active, or
+    // fcitx5 would type into an app behind another window.
+    Q_INVOKABLE void clearKeyboardFocus();
+    Q_INVOKABLE void stopAll();
+
+    // A client set the clipboard (QWaylandCompositor::retainedSelectionReceived).
+    void selectionFromClient(QMimeData *mime);
+
+signals:
+    void stateChanged(const QString &id);
+
+private:
+    struct Running {
+        QPointer<QProcess> process;
+        QString state = "stopped";
+        QString message;
+        QElapsedTimer startedAt;
+        int quickExits = 0;
+        bool stopping = false;
+        QByteArray output;  // the last lines it printed, for errors
+    };
+
+    void syncWithModel();
+    void setState(const QString &id, const QString &state, const QString &message = {});
+    void finished(const QString &id, int code, QProcess::ExitStatus status);
+    void pullHostClipboard();
+    QString wrapperDir();
+    QProcessEnvironment environmentFor(const App &app);
+
+    ServiceModel *m_services;
+    QString m_socketName;
+    QHash<QString, App> m_apps;
+    QHash<QString, Running> m_running;
+    QPointer<QWaylandCompositor> m_compositor;
+    QPointer<QQuickWindow> m_window;
+    QProcess m_clipboardWatch;
+    QByteArray m_lastFromHost;
+    bool m_pulling = false;
+    bool m_ignoreHostChange = false;
+    bool m_quitting = false;
+};
+
+// The compositor; a subclass only to hear clipboard changes from clients.
+class HubCompositor : public QWaylandQuickCompositor {
+    Q_OBJECT
+    Q_PROPERTY(QQmlListProperty<QObject> data READ data DESIGNABLE false)
+    Q_CLASSINFO("DefaultProperty", "data")
+public:
+    QQmlListProperty<QObject> data() { return QQmlListProperty<QObject>(this, &m_objects); }
+    static NativeHost *host;
+
+protected:
+    void retainedSelectionReceived(QMimeData *mime) override;
+
+private:
+    QList<QObject *> m_objects;
+};
+
+// An app's window in the scene. Sends pointer input itself, in the surface's
+// own coordinates: Qt's item gets them wrong when the window's scale and the
+// app's scale differ.
+class HubSurfaceItem : public QWaylandQuickShellSurfaceItem {
+    Q_OBJECT
+public:
+    HubSurfaceItem();
+
+protected:
+    void hoverEnterEvent(QHoverEvent *e) override;
+    void hoverMoveEvent(QHoverEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+    void wheelEvent(QWheelEvent *e) override;
+
+private:
+    QPointF toSurface(const QPointF &p) const;
+    bool live() const;
+    void moveTo(const QPointF &itemPos, const QPointF &scenePos);
+};

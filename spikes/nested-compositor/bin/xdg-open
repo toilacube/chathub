@@ -1,0 +1,6 @@
+#!/bin/sh
+# Links from apps inside Chathub's nested compositor must open on the host
+# desktop, not inside the nested display. Spike: log instead of opening.
+echo "$(date +%T) xdg-open $* WAYLAND_DISPLAY(nested)=$WAYLAND_DISPLAY -> host=$CHATDOCK_HOST_WAYLAND_DISPLAY" >> /tmp/ncspike-xdg-open.log
+[ -n "$NCSPIKE_REALLY_OPEN" ] && WAYLAND_DISPLAY="$CHATDOCK_HOST_WAYLAND_DISPLAY" exec /usr/bin/xdg-open "$@"
+exit 0

@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
-import Chatdock
+import Chathub
 
 // Per-service switches: on or off, desktop notifications, sound, and
 // sleeping when unused. Every change is saved at once.
@@ -87,6 +87,8 @@ Dialog {
                     Layout.row: model.index + 1
                     Layout.column: 2
                     Layout.alignment: Qt.AlignHCenter
+                    // The desktop apps notify by themselves.
+                    visible: !model.native
                     enabled: model.enabled
                     checked: model.notifications
                     onToggled: services.setNotifications(model.index, checked)
@@ -99,6 +101,8 @@ Dialog {
                     Layout.row: model.index + 1
                     Layout.column: 3
                     Layout.alignment: Qt.AlignHCenter
+                    // The desktop apps notify by themselves.
+                    visible: !model.native
                     enabled: model.enabled
                     checked: model.sound
                     onToggled: services.setSound(model.index, checked)

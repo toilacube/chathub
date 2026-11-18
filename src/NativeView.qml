@@ -1,0 +1,187 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+import QtWayland.Compositor
+import QtWayland.Compositor.XdgShell
+import Chathub
+
+// A service whose real desktop app runs inside Chathub. The app is a client
+// of Chathub's compositor; Main.qml hands this view the windows it opens.
+Item {
+    id: root
+
+    required property int index
+    required property var model
+    property bool windowActive: false
+    // The wl_output scale the apps draw at (an integer).
+    property real outputScale: 1
+
+    readonly property string serviceId: model.serviceId
+    readonly property bool isCurrent: services.current === index
+    property string appState: nativeHost.state(serviceId)
+    property string appMessage: nativeHost.message(serviceId)
+    // HubSurfaceItems of the app's top-level windows; the first is its main
+    // window, the others dialogs.
+    property var windows: []
+
+    function reload() {
+        nativeHost.restart(serviceId)
+    }
+
+    // The apps have their own zoom (Ctrl+= in the app).
+    function zoomBy(step) {}
+
+    Connections {
+        target: nativeHost
+        function onStateChanged(id) {
+            if (id !== root.serviceId)
+                return
+            root.appState = nativeHost.state(id)
+            root.appMessage = nativeHost.message(id)
+        }
+    }
+
+    // Keyboard focus goes to the app only while Chathub's window is active:
+    // the app's input method (fcitx5) follows that focus, even when another
+    // window is in front.
+    onIsCurrentChanged: updateFocus()
+    onWindowActiveChanged: updateFocus()
+    onVisibleChanged: updateFocus()
+    function updateFocus() {
+        if (!windowActive) {
+            nativeHost.clearKeyboardFocus()
+            return
+        }
+        if (!isCurrent || !visible || windows.length === 0)
+            return
+        const item = windows[windows.length - 1]
+        item.takeFocus()
+        item.forceActiveFocus()
+    }
+
+    Item {
+        id: area
+        anchors.fill: parent
+        clip: true
+        onWidthChanged: root.configure()
+        onHeightChanged: root.configure()
+
+        // Qt sizes a window as its buffer / the window's scale. When those
+        // differ (a fractional monitor), draw the apps in a layer scaled to fit.
+        Item {
+            id: appLayer
+            readonly property real k: root.Window.window ? root.Window.window.devicePixelRatio / root.outputScale : 1
+            width: area.width / k
+            height: area.height / k
+            scale: k
+            transformOrigin: Item.TopLeft
+        }
+    }
+
+    // Qt moves a window's moveItem when the app maximizes or unmaximizes
+    // itself; Chathub places the windows, so Qt moves this instead.
+    Item { id: ignoredMoves; visible: false }
+
+    Component {
+        id: windowComponent
+        HubSurfaceItem {
+            property var toplevel
+            property bool dialog: false
+            objectName: "native-" + root.serviceId + (dialog ? "-dialog" : "")
+            autoCreatePopupItems: false
+            moveItem: ignoredMoves
+            // The main window fills the view. Dialogs, and windows that keep
+            // their own size (Zalo's QR login), are centered. Placed by hand:
+            // Qt sets the position once when the window maps, which would
+            // break a binding.
+            function place() {
+                const px = Math.max(0, Math.round((appLayer.width - width) / 2))
+                const py = Math.max(0, Math.round((appLayer.height - height) / 2))
+                if (x !== px) x = px
+                if (y !== py) y = py
+            }
+            onXChanged: place()
+            onYChanged: place()
+            onWidthChanged: place()
+            onHeightChanged: place()
+            Component.onCompleted: place()
+            Connections {
+                target: appLayer
+                function onWidthChanged() { parent.place() }
+                function onHeightChanged() { parent.place() }
+            }
+            z: dialog ? 10 : 0
+            onSurfaceDestroyed: {
+                root.windows = root.windows.filter(w => w !== this)
+                destroy()
+            }
+        }
+    }
+
+    function addToplevel(xdgSurface, toplevel) {
+        const dialog = toplevel.parentToplevel !== null && windows.length > 0
+        const item = windowComponent.createObject(appLayer, { shellSurface: xdgSurface, toplevel: toplevel, dialog: dialog })
+        windows = windows.concat([item])
+        if (!dialog) {
+            toplevel.sendMaximized(Qt.size(appLayer.width, appLayer.height))
+            // An app asking to be (un)maximized gets the whole output from
+            // Qt; give it the pane again.
+            const again = () => Qt.callLater(root.configure)
+            toplevel.setMaximized.connect(again)
+            toplevel.unsetMaximized.connect(again)
+            toplevel.setFullscreen.connect(again)
+            toplevel.unsetFullscreen.connect(again)
+            const report = () => services.reportTitle(root.index, toplevel.title)
+            toplevel.titleChanged.connect(report)
+            report()
+        }
+        updateFocus()
+        return item
+    }
+
+    function configure() {
+        for (const w of windows)
+            if (!w.dialog && w.toplevel)
+                w.toplevel.sendMaximized(Qt.size(appLayer.width, appLayer.height))
+    }
+
+    // While the app has no window: starting, not installed, open elsewhere...
+    ColumnLayout {
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 48, 460)
+        spacing: 16
+        visible: root.windows.length === 0
+
+        BusyIndicator {
+            Layout.alignment: Qt.AlignHCenter
+            running: root.appState === "starting" || root.appState === "running"
+            visible: running
+        }
+        Label {
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            font.pixelSize: 16
+            text: root.appState === "starting" ? qsTr("Starting %1…").arg(root.model.name)
+                : root.appState === "running" ? qsTr("%1 is running without a window.").arg(root.model.name)
+                : root.appState === "stopped" ? qsTr("%1 is not running.").arg(root.model.name)
+                : root.appMessage
+        }
+        Label {
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            opacity: 0.6
+            visible: root.appState === "running"
+            text: qsTr("It may be in the tray. Open its window to see it here.")
+        }
+        Button {
+            Layout.alignment: Qt.AlignHCenter
+            visible: root.appState !== "missing" && root.appState !== "starting"
+            highlighted: true
+            text: root.appState === "running" ? qsTr("Open window") : qsTr("Start %1").arg(root.model.name)
+            onClicked: root.appState === "running" ? nativeHost.reopen(root.serviceId) : nativeHost.restart(root.serviceId)
+        }
+    }
+}

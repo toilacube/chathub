@@ -1,7 +1,7 @@
 // Runs in each chat page before the page's own scripts. It passes on the
 // unread count the page gives its app icon, the number the service itself
-// keeps, so Chatdock doesn't have to guess from the title. Chatdock hears it
-// as a console message: "chatdock:badge:<count>", "<count>+" or "flag".
+// keeps, so Chathub doesn't have to guess from the title. Chathub hears it
+// as a console message: "chathub:badge:<count>", "<count>+" or "flag".
 (() => {
     // Kept before the page can wrap the console with its own logger.
     const say = console.info.bind(console);
@@ -10,7 +10,7 @@
         if (value === last)
             return;
         last = value;
-        say("chatdock:badge:" + value);
+        say("chathub:badge:" + value);
     };
 
     // The Badging API: Telegram, WhatsApp and Messenger set it.
@@ -30,7 +30,7 @@
     const host = location.hostname;
 
     // WhatsApp and Messenger set the badge only when installed as an app,
-    // which a Chatdock window is.
+    // which a Chathub window is.
     if (host === "web.whatsapp.com" || host === "messenger.com" || host.endsWith(".messenger.com")) {
         const matchMedia = window.matchMedia.bind(window);
         window.matchMedia = query => {

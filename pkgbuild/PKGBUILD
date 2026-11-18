@@ -1,10 +1,10 @@
-pkgname=chatdock
+pkgname=chathub
 pkgver=0.1.0
 pkgrel=1
-pkgdesc='Zalo, Slack, Messenger, Discord, Telegram, WhatsApp and X in one light window'
+pkgdesc='Telegram, Slack and Zalo desktop apps with Messenger, WhatsApp and X in one window'
 arch=('x86_64' 'aarch64')
 license=('MIT')
-depends=('qt6-base' 'qt6-declarative' 'qt6-webengine' 'qt6-wayland' 'qt6-svg' 'xdg-desktop-portal')
+depends=('qt6-base' 'qt6-declarative' 'qt6-webengine' 'qt6-wayland' 'qt6-svg' 'xdg-desktop-portal' 'wl-clipboard')
 makedepends=('gcc' 'make')
 source=()
 sha256sums=()
@@ -16,8 +16,8 @@ build() {
 
 package() {
   cd "$startdir/.."
-  install -Dm755 build/chatdock "$pkgdir/usr/bin/chatdock"
+  install -Dm755 build/chathub "$pkgdir/usr/bin/chathub"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 "$startdir/chatdock.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/chatdock.svg"
-  install -Dm644 "$startdir/chatdock.desktop" "$pkgdir/usr/share/applications/chatdock.desktop"
+  install -Dm644 "$startdir/chathub.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/chathub.svg"
+  install -Dm644 "$startdir/chathub.desktop" "$pkgdir/usr/share/applications/chathub.desktop"
 }

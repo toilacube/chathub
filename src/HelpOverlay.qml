@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
-import Chatdock
+import Chathub
 
 // Every shortcut, shown with F1. They all use Ctrl so typing in a chat is
 // never taken for a command.

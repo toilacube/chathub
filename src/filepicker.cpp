@@ -17,7 +17,7 @@ FilePicker::FilePicker(QObject *parent) : QObject(parent) {}
 
 void FilePicker::pick(int token, int mode, const QString &title, const QString &suggestedName) {
     auto bus = QDBusConnection::sessionBus();
-    const QString handleToken = QString("chatdock%1").arg(++m_counter);
+    const QString handleToken = QString("chathub%1").arg(++m_counter);
 
     // Subscribe to the request's Response before asking, as the portal spec
     // says, so a fast answer can't arrive before we listen. The request path
@@ -47,7 +47,7 @@ void FilePicker::pick(int token, int mode, const QString &title, const QString &
         watcher->deleteLater();
         QDBusPendingReply<QDBusObjectPath> reply = *watcher;
         if (reply.isError()) {
-            qWarning("chatdock: file chooser portal failed: %s", qPrintable(reply.error().message()));
+            qWarning("chathub: file chooser portal failed: %s", qPrintable(reply.error().message()));
             m_pending.remove(requestPath);
             emit picked(token, {});
         }

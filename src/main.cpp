@@ -1,11 +1,14 @@
-// chatdock — Zalo, Slack, Messenger, Discord, Telegram, WhatsApp and X in one light window.
+// chathub — Zalo, Slack and Telegram (their real desktop apps) with Messenger,
+// WhatsApp and X (on the web) in one window.
 
 #include <QDir>
+#include <memory>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QLoggingCategory>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickWindow>
 #include <QQuickStyle>
 #include <QStandardPaths>
 #include <QStyleHints>
@@ -13,8 +16,10 @@
 #include <QWebEngineProfile>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 
+#include "debugsocket.h"
 #include "filepicker.h"
 #include "googlesignin.h"
+#include "nativehost.h"
 #include "notifier.h"
 #include "services.h"
 #include "singleinstance.h"
@@ -30,17 +35,28 @@ int main(int argc, char *argv[]) {
     // Pages log heavily to the console; keep that out of the journal.
     QLoggingCategory::setFilterRules("js.*=false");
 
+    // The desktop apps draw on the GPU and hand Chathub their buffers through
+    // linux-dmabuf. A window scale that is not a whole number (1.25) would not
+    // match the apps' integer output scale, so round it up; the apps' layer is
+    // scaled back down in NativeView.
+    if (qEnvironmentVariableIsEmpty("QT_WAYLAND_HARDWARE_INTEGRATION"))
+        qputenv("QT_WAYLAND_HARDWARE_INTEGRATION", "linux-dmabuf-v1");
+    if (qEnvironmentVariableIsEmpty("QSG_RENDER_LOOP"))
+        qputenv("QSG_RENDER_LOOP", "basic");
+    if (qEnvironmentVariableIsEmpty("QT_SCALE_FACTOR_ROUNDING_POLICY"))
+        qputenv("QT_SCALE_FACTOR_ROUNDING_POLICY", "Ceil");
+
     QtWebEngineQuick::initialize();
     QGuiApplication app(argc, argv);
-    app.setApplicationName("chatdock");
+    app.setApplicationName("chathub");
     app.setApplicationVersion("0.1.0");
-    app.setDesktopFileName("chatdock");
-    app.setWindowIcon(QIcon::fromTheme("chatdock"));
+    app.setDesktopFileName("chathub");
+    app.setWindowIcon(QIcon::fromTheme("chathub"));
     // Closing the window keeps the chats running so notifications still come;
     // Ctrl+Q quits for real.
     app.setQuitOnLastWindowClosed(false);
 
-    SingleInstance instance(QString("chatdock-%1").arg(qEnvironmentVariable("USER", "user")));
+    SingleInstance instance(QString("chathub-%1").arg(qEnvironmentVariable("USER", "user")));
     if (instance.forwardToRunning())
         return 0;
     instance.listen();
@@ -68,7 +84,10 @@ int main(int argc, char *argv[]) {
     applyColorScheme();
     QObject::connect(&services, &ServiceModel::lightModeChanged, &app, applyColorScheme);
 
-    qmlRegisterSingletonType(QUrl("qrc:/Colors.qml"), "Chatdock", 1, 0, "Colors");
+    qmlRegisterSingletonType(QUrl("qrc:/Colors.qml"), "Chathub", 1, 0, "Colors");
+    qmlRegisterType<HubCompositor>("Chathub", 1, 0, "HubCompositor");
+    qmlRegisterType<HubSurfaceItem>("Chathub", 1, 0, "HubSurfaceItem");
+    NativeHost nativeHost(&services);
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
@@ -80,12 +99,19 @@ int main(int argc, char *argv[]) {
     context->setContextProperty("filePicker", &filePicker);
     context->setContextProperty("googleSignIn", &googleSignIn);
     context->setContextProperty("instance", &instance);
+    context->setContextProperty("nativeHost", &nativeHost);
     context->setContextProperty("startHidden", startHidden);
     context->setContextProperty("downloadDirectory",
                                 QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+
+    std::unique_ptr<DebugSocket> debugSocket;
+    if (const QString path = qEnvironmentVariable("CHATHUB_DEBUG_SOCKET"); !path.isEmpty()) {
+        QObject *root = engine.rootObjects().constFirst();
+        debugSocket = std::make_unique<DebugSocket>(path, root, root->findChild<QQuickWindow *>("chathubWindow"));
+    }
 
     return app.exec();
 }
