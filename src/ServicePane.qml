@@ -9,6 +9,7 @@ Item {
     required property var model
     property bool windowActive: false
     property real outputScale: 1
+    property real windowScale: 1
 
     signal fullScreenChanged(bool on)
 
@@ -48,6 +49,7 @@ Item {
             model: pane.model
             windowActive: pane.windowActive
             outputScale: pane.outputScale
+            windowScale: pane.windowScale
         }
     }
 }

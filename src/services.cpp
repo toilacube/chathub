@@ -359,6 +359,14 @@ void ServiceModel::sleep(int row) {
     changed(row, {SleepingRole});
 }
 
+void ServiceModel::wake(int row) {
+    if (!valid(row) || !m_services.at(row).sleeping)
+        return;
+    m_services[row].sleeping = false;
+    m_services[row].lastSeenMs = m_clock();
+    changed(row, {SleepingRole});
+}
+
 void ServiceModel::step(int delta) {
     const int count = int(m_services.size());
     for (int i = 1; i <= count; ++i) {

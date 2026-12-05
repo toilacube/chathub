@@ -1,11 +1,18 @@
 pkgname=chathub
 pkgver=0.1.0
-pkgrel=3
+pkgrel=4
 pkgdesc='Telegram, Slack and Zalo desktop apps with Messenger, WhatsApp and X in one window'
 arch=('x86_64' 'aarch64')
 license=('MIT')
-depends=('qt6-base' 'qt6-declarative' 'qt6-webengine' 'qt6-wayland' 'qt6-svg' 'xdg-desktop-portal' 'wl-clipboard')
-makedepends=('gcc' 'make')
+depends=('qt6-base' 'qt6-declarative' 'qt6-webengine' 'qt6-wayland' 'qt6-svg' 'xdg-desktop-portal' 'wl-clipboard'
+         'wayland')
+# Zalo is built on this machine from its official installer (zalo-linux), so
+# it cannot come with Chathub; zalo-cli ships with it, matching its version.
+optdepends=('zalo-linux: the Zalo app, zalo-cli and its Claude Code skills'
+            'telegram-desktop: the Telegram app'
+            'slack-desktop: the Slack app'
+            'nodejs: zalo-cli')
+makedepends=('gcc' 'make' 'wayland-protocols')
 source=()
 sha256sums=()
 

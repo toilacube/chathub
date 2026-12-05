@@ -12,6 +12,7 @@
 #include "services.h"
 #include "theme.h"
 #include "translator.h"
+#include "zalotools.h"
 
 class ChathubTests : public QObject {
     Q_OBJECT
@@ -472,6 +473,62 @@ private slots:
         Translator translator(dir.path() + "/language", dir.path());
         QCOMPARE(translator.language(), QString("en"));
         QVERIFY(translator.translate("Main", "Settings").isNull());
+    }
+
+    void installsZaloCliAndSkillsBesideTheUsersOwn()
+    {
+        QTemporaryDir home;
+        const QString h = home.path();
+        const QString src = h + "/.local/share/zalo-linux/current";
+        QVERIFY(QDir().mkpath(src + "/clients"));
+        write(src + "/clients/zalo-cli.mjs", "");
+        for (const char *skill : {"zalo", "zalo-send"}) {
+            QVERIFY(QDir().mkpath(src + "/skills/" + skill));
+            write(src + "/skills/" + skill + "/SKILL.md", "---\n");
+        }
+        // A folder of the user's own under a skill's name stays as it is.
+        QVERIFY(QDir().mkpath(h + "/.claude/skills/zalo-send"));
+        write(h + "/.claude/skills/zalo-send/notes.txt", "mine");
+        // A second config dir in use: its skills folder links to someone
+        // else's skill (kept) and one that leads nowhere (replaced).
+        QVERIFY(QDir().mkpath(h + "/.claude-work/skills"));
+        write(h + "/.claude-work/.claude.json", "{}");
+        QVERIFY(QDir().mkpath(h + "/other/zalo-send"));
+        write(h + "/other/zalo-send/SKILL.md", "---\n");
+        QVERIFY(QFile::link(h + "/other/zalo-send", h + "/.claude-work/skills/zalo-send"));
+        QVERIFY(QFile::link(h + "/gone", h + "/.claude-work/skills/zalo"));
+
+        QProcessEnvironment env;
+        env.insert("HOME", h);
+        env.insert("PATH", h + "/empty");
+        ZaloTools tools(env);
+        QCOMPARE(tools.source(), src);
+        QVERIFY(tools.cliPath().isEmpty());
+        QVERIFY(!tools.skillsInstalled());
+
+        tools.install();
+        QCOMPARE(tools.cliPath(), h + "/.local/bin/zalo-cli");
+        QVERIFY(QFileInfo(h + "/.local/bin/zalo-mcp").isExecutable());
+        QFile wrapper(tools.cliPath());
+        QVERIFY(wrapper.open(QIODevice::ReadOnly));
+        QVERIFY(wrapper.readAll().contains("/clients/zalo-cli.mjs"));
+        QCOMPARE(QFileInfo(h + "/.claude/skills/zalo").symLinkTarget(), src + "/skills/zalo");
+        QVERIFY(!QFileInfo(h + "/.claude/skills/zalo-send").isSymLink());
+        QVERIFY(QFile::exists(h + "/.claude/skills/zalo-send/notes.txt"));
+        QVERIFY(tools.error().contains("zalo-send"));
+        QCOMPARE(QFileInfo(h + "/.claude-work/skills/zalo").symLinkTarget(), src + "/skills/zalo");
+        QCOMPARE(QFileInfo(h + "/.claude-work/skills/zalo-send").symLinkTarget(), h + "/other/zalo-send");
+        QVERIFY(!tools.skillsInstalled());
+        QVERIFY(!tools.mcpRegistered());
+
+        // Registered only once every config has it.
+        const QByteArray zalo = R"({"mcpServers":{"zalo":{"command":"zalo-mcp"}}})";
+        write(h + "/.claude.json", zalo);
+        tools.refresh();
+        QVERIFY(!tools.mcpRegistered());
+        write(h + "/.claude-work/.claude.json", zalo);
+        tools.refresh();
+        QVERIFY(tools.mcpRegistered());
     }
 
     void vietnameseCatalogCoversEveryString()

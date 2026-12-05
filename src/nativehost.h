@@ -75,6 +75,12 @@ public:
     Q_INVOKABLE void clearKeyboardFocus();
     Q_INVOKABLE void stopAll();
 
+    // A command from another program through SingleInstance: "start <app>"
+    // turns the app on and starts it (closing a copy outside Chathub),
+    // "stop <app>" turns it off, "state <app>" reports. Answers "ok <state>"
+    // or "error <reason>".
+    QByteArray command(const QString &line);
+
     // A client set the clipboard (QWaylandCompositor::retainedSelectionReceived).
     void selectionFromClient(QMimeData *mime);
 
@@ -89,10 +95,12 @@ private:
         QElapsedTimer startedAt;
         int quickExits = 0;
         bool stopping = false;
+        bool held = false;  // stopped by `chathub --stop`: stays off until started
         QByteArray output;  // the last lines it printed, for errors
     };
 
     void syncWithModel();
+    bool wanted(const QString &id) const;  // enabled and awake
     void setState(const QString &id, const QString &state, const QString &message = {});
     void finished(const QString &id, int code, QProcess::ExitStatus status);
     void pullHostClipboard();
@@ -149,12 +157,18 @@ public:
 protected:
     void hoverEnterEvent(QHoverEvent *e) override;
     void hoverMoveEvent(QHoverEvent *e) override;
+    void hoverLeaveEvent(QHoverEvent *e) override;
     void mouseMoveEvent(QMouseEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
     void mouseReleaseEvent(QMouseEvent *e) override;
     void wheelEvent(QWheelEvent *e) override;
+    void inputMethodEvent(QInputMethodEvent *e) override;
+
+public:
+    QVariant inputMethodQuery(Qt::InputMethodQuery q) const override;
 
 private:
+    void textInputChanged(QWaylandSurface *s);
     QPointF toSurface(const QPointF &p) const;
     bool live() const;
     void moveTo(const QPointF &itemPos, const QPointF &scenePos);

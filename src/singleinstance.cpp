@@ -6,8 +6,14 @@ SingleInstance::SingleInstance(const QString &name, QObject *parent) : QObject(p
     connect(&m_server, &QLocalServer::newConnection, this, [this] {
         while (QLocalSocket *socket = m_server.nextPendingConnection()) {
             connect(socket, &QLocalSocket::readyRead, this, [this, socket] {
-                if (socket->readAll().contains("show"))
+                if (!socket->canReadLine())
+                    return;
+                const QByteArray line = socket->readLine().trimmed();
+                if (line == "show")
                     emit showRequested();
+                else
+                    socket->write((m_handler ? m_handler(line) : QByteArray("error no handler")) + "\n");
+                socket->flush();
                 socket->disconnectFromServer();
             });
             connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
@@ -16,12 +22,21 @@ SingleInstance::SingleInstance(const QString &name, QObject *parent) : QObject(p
 }
 
 bool SingleInstance::forwardToRunning() {
+    return send(m_name, "show", nullptr);
+}
+
+bool SingleInstance::send(const QString &name, const QByteArray &command, QByteArray *reply) {
     QLocalSocket socket;
-    socket.connectToServer(m_name);
+    socket.connectToServer(name);
     if (!socket.waitForConnected(500))
         return false;
-    socket.write("show\n");
+    socket.write(command + "\n");
     socket.waitForBytesWritten(500);
+    if (reply) {
+        while (!socket.canReadLine() && socket.waitForReadyRead(10000)) {
+        }
+        *reply = socket.readLine().trimmed();
+    }
     socket.waitForDisconnected(500);
     return true;
 }

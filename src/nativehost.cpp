@@ -1,12 +1,17 @@
 #include "nativehost.h"
 
 #include "services.h"
+#include "textinputv1.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QHoverEvent>
+#include <QInputMethod>
+#include <QInputMethodEvent>
+#include <QWaylandInputMethodControl>
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QTimer>
@@ -15,7 +20,10 @@
 #include <QWaylandView>
 
 #include <algorithm>
+#include <dlfcn.h>
 #include <signal.h>
+#include <wayland-server-core.h>
+#include <wayland-server-protocol.h>
 
 NativeHost *HubCompositor::host = nullptr;
 
@@ -140,6 +148,7 @@ NativeHost::~NativeHost() {
 void NativeHost::attach(QObject *compositor, QObject *window) {
     m_compositor = qobject_cast<QWaylandCompositor *>(compositor);
     m_window = qobject_cast<QQuickWindow *>(window);
+    TextInputV1::install(m_compositor);
 
     for (const App &app : std::as_const(m_apps)) {
         const int row = m_services->indexOf(app.id);
@@ -261,10 +270,14 @@ void NativeHost::waitUntilGone(const QString &id, int triesLeft) {
     QTimer::singleShot(500, this, [this, id, triesLeft] {
         if (m_quitting)
             return;
+        // Turned off, put to sleep or stopped meanwhile: leave it so.
+        if (state(id) != "starting")
+            return;
         const QList<qint64> pids = outsidePids(id);
         if (pids.isEmpty()) {
             setState(id, "stopped");
-            start(id);
+            if (wanted(id) && !m_running.value(id).held)
+                start(id);
             return;
         }
         if (triesLeft <= 0) {
@@ -278,19 +291,25 @@ void NativeHost::waitUntilGone(const QString &id, int triesLeft) {
     });
 }
 
-// Enabled, awake services run; disabled or sleeping ones do not.
+bool NativeHost::wanted(const QString &id) const {
+    const int row = m_services->indexOf(id);
+    if (row < 0)
+        return false;
+    const QModelIndex index = m_services->index(row);
+    return index.data(ServiceModel::EnabledRole).toBool() && !index.data(ServiceModel::SleepingRole).toBool();
+}
+
+// Enabled, awake services run; disabled or sleeping ones do not, nor ones
+// `chathub --stop` turned off for now.
 void NativeHost::syncWithModel() {
     if (m_quitting)
         return;
     for (const App &app : std::as_const(m_apps)) {
-        const int row = m_services->indexOf(app.id);
-        if (row < 0)
+        if (m_services->indexOf(app.id) < 0)
             continue;
-        const QModelIndex index = m_services->index(row);
-        const bool wanted = index.data(ServiceModel::EnabledRole).toBool()
-                            && !index.data(ServiceModel::SleepingRole).toBool();
+        const bool wanted = this->wanted(app.id);
         const QString s = state(app.id);
-        if (wanted && (s == "stopped"))
+        if (wanted && s == "stopped" && !m_running.value(app.id).held)
             start(app.id);
         else if (!wanted && (s == "running" || s == "starting"))
             stop(app.id);
@@ -368,6 +387,7 @@ void NativeHost::start(const QString &id) {
         return;
     }
     Running &r = m_running[id];
+    r.held = false;
     if (r.process && r.process->state() != QProcess::NotRunning)
         return;
     // The apps run once per user: starting a second copy would only bring up
@@ -462,6 +482,42 @@ void NativeHost::finished(const QString &id, int code, QProcess::ExitStatus stat
         if (state(id) == "crashed")
             start(id);
     });
+}
+
+QByteArray NativeHost::command(const QString &line) {
+    const QStringList parts = line.split(' ', Qt::SkipEmptyParts);
+    const QString verb = parts.value(0), id = parts.value(1);
+    if (parts.size() != 2 || !QStringList{"start", "stop", "state"}.contains(verb))
+        return "error usage: start|stop|state <app>";
+    const int row = m_services->indexOf(id);
+    if (!m_apps.contains(id) || row < 0)
+        return "error unknown app " + id.toUtf8();
+    if (verb == "state")
+        return "ok " + state(id).toUtf8();
+    if (m_quitting)
+        return "error Chathub is quitting";
+    const QString s = state(id);
+    // A copy outside Chathub is the user's: neither closed nor reported as ours.
+    if (s == "elsewhere")
+        return "ok elsewhere";
+    if (verb == "stop") {
+        // For now, not for good: the pane offers to start it again, and the
+        // next `start` does.
+        m_running[id].held = true;
+        if (s == "running" || s == "starting" || s == "crashed")
+            stop(id);
+        return "ok " + state(id).toUtf8();
+    }
+    if (!m_apps.value(id).missing.isEmpty())
+        return "error " + m_apps.value(id).missing.toUtf8();
+    // Turned off in Settings by the user: that stays so.
+    if (!m_services->index(row).data(ServiceModel::EnabledRole).toBool())
+        return "error " + tr("%1 is turned off in Chathub's settings.").arg(nameOf(id)).toUtf8();
+    m_running[id].held = false;
+    m_services->wake(row);  // a sleeping one: syncWithModel() starts it
+    if (state(id) == "stopped" || state(id) == "crashed")
+        restart(id);
+    return "ok " + state(id).toUtf8();
 }
 
 bool NativeHost::processAlive(const QString &id) const {
@@ -666,11 +722,98 @@ void HubCompositor::retainedSelectionReceived(QMimeData *mime) {
         host->selectionFromClient(mime);
 }
 
+// ---- pointer frames ----
+//
+// Qt's compositor offers wl_seat version 4, whose pointer has no frame event.
+// Chromium (Electron: Slack, Zalo) collects a pointer's axis events until a
+// frame and so never scrolled. Chathub offers version 5 instead (below) and
+// sends the frames, and the wheel events with their source and notches.
+
+extern "C" struct wl_global *wl_global_create(struct wl_display *display, const struct wl_interface *interface,
+                                              int version, void *data, wl_global_bind_func_t bind) {
+    using Create = wl_global *(*)(wl_display *, const wl_interface *, int, void *, wl_global_bind_func_t);
+    static const auto real = reinterpret_cast<Create>(dlsym(RTLD_NEXT, "wl_global_create"));
+    if (!qstrcmp(interface->name, "wl_seat") && version < WL_POINTER_FRAME_SINCE_VERSION
+        && interface->version >= WL_POINTER_FRAME_SINCE_VERSION)
+        version = WL_POINTER_FRAME_SINCE_VERSION;
+    return real(display, interface, version, data, bind);
+}
+
+namespace {
+
+// The client's wl_pointer resources that know frames.
+QList<wl_resource *> framePointers(wl_client *client) {
+    QList<wl_resource *> out;
+    if (!client)
+        return out;
+    wl_client_for_each_resource(
+        client,
+        [](wl_resource *r, void *data) {
+            if (!qstrcmp(wl_resource_get_class(r), "wl_pointer") && wl_resource_get_version(r) >= WL_POINTER_FRAME_SINCE_VERSION)
+                static_cast<QList<wl_resource *> *>(data)->append(r);
+            return WL_ITERATOR_CONTINUE;
+        },
+        &out);
+    return out;
+}
+
+wl_client *focusClient(QWaylandSeat *seat) {
+    QWaylandView *view = seat ? seat->mouseFocus() : nullptr;
+    return view && view->surface() && view->surface()->client() ? view->surface()->client()->client() : nullptr;
+}
+
+// Runs a pointer event through Qt, then ends it with a frame for the client
+// that had the pointer and the one that has it now (enter and leave).
+template <typename F>
+void inFrame(QWaylandSeat *seat, F send) {
+    wl_client *before = focusClient(seat);
+    send();
+    wl_client *after = focusClient(seat);
+    for (wl_client *client : {before, after != before ? after : nullptr})
+        for (wl_resource *r : framePointers(client))
+            wl_pointer_send_frame(r);
+}
+
+}  // namespace
+
 // ---- surface item ----
 
 HubSurfaceItem::HubSurfaceItem() {
     setAcceptHoverEvents(true);
     setAcceptedMouseButtons(Qt::AllButtons);
+    connect(TextInputV1::notifier(), &TextInputV1::activeChanged, this, &HubSurfaceItem::textInputChanged);
+    connect(this, &QWaylandQuickItem::surfaceChanged, this, [this] { textInputChanged(surface()); });
+}
+
+// ---- input method for text-input v1 apps (see textinputv1.h) ----
+
+void HubSurfaceItem::textInputChanged(QWaylandSurface *s) {
+    if (!s || s != surface())
+        return;
+    const bool v1 = TextInputV1::activeOn(s);
+    // (enabled() is not exported; the property is.)
+    setFlag(ItemAcceptsInputMethod, v1 || s->inputMethodControl()->property("enabled").toBool());
+    if (hasActiveFocus())
+        QGuiApplication::inputMethod()->update(Qt::ImQueryAll);
+}
+
+void HubSurfaceItem::inputMethodEvent(QInputMethodEvent *e) {
+    if (TextInputV1::apply(surface(), e))
+        return e->accept();
+    QWaylandQuickShellSurfaceItem::inputMethodEvent(e);
+}
+
+QVariant HubSurfaceItem::inputMethodQuery(Qt::InputMethodQuery q) const {
+    QWaylandSurface *s = surface();
+    if (s && TextInputV1::activeOn(s)) {
+        const QSize size = s->destinationSize();
+        const qreal sx = size.width() > 0 ? width() / size.width() : 1;
+        const qreal sy = size.height() > 0 ? height() / size.height() : 1;
+        const QVariant v = TextInputV1::query(s, q, sx, sy);
+        if (v.isValid())
+            return v;
+    }
+    return QWaylandQuickShellSurfaceItem::inputMethodQuery(q);
 }
 
 QPointF HubSurfaceItem::toSurface(const QPointF &p) const {
@@ -685,7 +828,8 @@ bool HubSurfaceItem::live() const {
 }
 
 void HubSurfaceItem::moveTo(const QPointF &itemPos, const QPointF &scenePos) {
-    compositor()->defaultSeat()->sendMouseMoveEvent(view(), toSurface(itemPos), scenePos);
+    QWaylandSeat *seat = compositor()->defaultSeat();
+    inFrame(seat, [&] { seat->sendMouseMoveEvent(view(), toSurface(itemPos), scenePos); });
 }
 
 void HubSurfaceItem::hoverEnterEvent(QHoverEvent *e) {
@@ -698,6 +842,15 @@ void HubSurfaceItem::hoverMoveEvent(QHoverEvent *e) {
     if (!live())
         return e->ignore();
     moveTo(e->position(), e->scenePosition());
+}
+
+// Qt's own handler sends the leave; a frame must follow it, or Qt clients
+// (Telegram) hold the leave back until the pointer comes back.
+void HubSurfaceItem::hoverLeaveEvent(QHoverEvent *e) {
+    QWaylandSeat *seat = compositor() ? compositor()->defaultSeat() : nullptr;
+    if (!seat)
+        return QWaylandQuickShellSurfaceItem::hoverLeaveEvent(e);
+    inFrame(seat, [&] { QWaylandQuickShellSurfaceItem::hoverLeaveEvent(e); });
 }
 
 void HubSurfaceItem::mouseMoveEvent(QMouseEvent *e) {
@@ -713,23 +866,60 @@ void HubSurfaceItem::mousePressEvent(QMouseEvent *e) {
         takeFocus(compositor()->defaultSeat());
     forceActiveFocus();
     moveTo(e->position(), e->scenePosition());
-    compositor()->defaultSeat()->sendMousePressEvent(e->button());
+    QWaylandSeat *seat = compositor()->defaultSeat();
+    inFrame(seat, [&] { seat->sendMousePressEvent(e->button()); });
     e->accept();
 }
 
 void HubSurfaceItem::mouseReleaseEvent(QMouseEvent *e) {
     if (!live())
         return e->ignore();
-    compositor()->defaultSeat()->sendMouseReleaseEvent(e->button());
+    QWaylandSeat *seat = compositor()->defaultSeat();
+    inFrame(seat, [&] { seat->sendMouseReleaseEvent(e->button()); });
     e->accept();
 }
 
 void HubSurfaceItem::wheelEvent(QWheelEvent *e) {
     if (!live())
         return e->ignore();
-    if (e->angleDelta().y())
-        compositor()->defaultSeat()->sendMouseWheelEvent(Qt::Vertical, e->angleDelta().y());
-    if (e->angleDelta().x())
-        compositor()->defaultSeat()->sendMouseWheelEvent(Qt::Horizontal, e->angleDelta().x());
+    QWaylandSeat *seat = compositor()->defaultSeat();
+    moveTo(e->position(), e->scenePosition());
+    const QList<wl_resource *> pointers = framePointers(focusClient(seat));
+    if (pointers.isEmpty()) {  // an old client: Qt's own axis events
+        if (e->angleDelta().y())
+            seat->sendMouseWheelEvent(Qt::Vertical, e->angleDelta().y());
+        if (e->angleDelta().x())
+            seat->sendMouseWheelEvent(Qt::Horizontal, e->angleDelta().x());
+        return e->accept();
+    }
+    // A touchpad scrolls in phases (begin, pixels, end), a wheel in notches of
+    // 120. The pixels are the window's: mapped into this item (inside the
+    // scaled app layer), then into the surface. Wayland counts down and right
+    // as positive, Qt up and left.
+    const bool finger = e->phase() != Qt::NoScrollPhase;
+    if (finger && e->phase() == Qt::ScrollBegin && e->pixelDelta().isNull())
+        return e->accept();  // the first pixels start the scroll
+    const QPointF local = mapFromScene(QPointF(e->pixelDelta())) - mapFromScene(QPointF(0, 0));
+    const QPointF pixels = toSurface(local) - toSurface(QPointF(0, 0));
+    const quint32 time = quint32(e->timestamp());
+    for (wl_resource *r : pointers) {
+        wl_pointer_send_axis_source(r, finger ? WL_POINTER_AXIS_SOURCE_FINGER : WL_POINTER_AXIS_SOURCE_WHEEL);
+        for (const auto axis : {WL_POINTER_AXIS_VERTICAL_SCROLL, WL_POINTER_AXIS_HORIZONTAL_SCROLL}) {
+            const bool vertical = axis == WL_POINTER_AXIS_VERTICAL_SCROLL;
+            const int notches = vertical ? e->angleDelta().y() : e->angleDelta().x();
+            const qreal px = vertical ? pixels.y() : pixels.x();
+            if (finger && px != 0) {
+                wl_pointer_send_axis(r, time, axis, wl_fixed_from_double(-px));
+            } else if (!finger && notches != 0) {
+                // 15 per notch, as libinput reports a wheel click.
+                if (notches / 120 != 0)
+                    wl_pointer_send_axis_discrete(r, axis, -notches / 120);
+                wl_pointer_send_axis(r, time, axis, wl_fixed_from_double(-notches / 8.0));
+            }
+            if (finger && e->phase() == Qt::ScrollEnd)
+                wl_pointer_send_axis_stop(r, time, axis);
+        }
+        wl_pointer_send_frame(r);
+    }
     e->accept();
 }

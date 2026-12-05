@@ -3,6 +3,7 @@
 # its settings, web profiles and the apps' profiles all live in $DIR, never
 # signed in. A debug socket drives it without focusing the window.
 #   bin/sandbox start            build/chathub, apps start logged out
+#                                ($DIR/env, if there, is sourced first)
 #   bin/sandbox ctl eval <js>    evaluate in Main.qml (e.g. nativeHost.state('slack'))
 #   bin/sandbox ctl grab <png>   save a screenshot of the window
 #   bin/sandbox ctl click <x> <y> [right]
@@ -32,8 +33,12 @@ case "${1:-}" in
     cat > "$DIR/run" <<RUN
 #!/bin/sh
 export XDG_CONFIG_HOME="$DIR/config" XDG_DATA_HOME="$DIR/data" XDG_CACHE_HOME="$DIR/cache"
-export CHATHUB_PROFILE_DIR="$DIR/apps" CHATHUB_WAYLAND_SOCKET=chathub-sandbox CHATHUB_DEBUG_SOCKET="$SOCK"
+# (Not "chathub-sandbox": that is also its single-instance socket in /tmp,
+# where \$DIR is.) chathub --start etc. reach it with this in the environment.
+export CHATHUB_PROFILE_DIR="$DIR/apps" CHATHUB_WAYLAND_SOCKET=chathub-sbx CHATHUB_DEBUG_SOCKET="$SOCK"
 export QT_FORCE_STDERR_LOGGING=1
+# Extra settings for one test, e.g. CHATHUB_APP_ZALO=<command>.
+[ -f "$DIR/env" ] && . "$DIR/env"
 exec "$ROOT/build/chathub" > "$DIR/log" 2>&1
 RUN
     chmod +x "$DIR/run"

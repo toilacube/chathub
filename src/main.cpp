@@ -25,8 +25,47 @@
 #include "singleinstance.h"
 #include "theme.h"
 #include "translator.h"
+#include "zalotools.h"
+
+#include <cstdio>
+
+namespace {
+
+// chathub-$USER, or the test's CHATHUB_WAYLAND_SOCKET, so a sandbox does not
+// hand over to the Chathub in use.
+QString instanceName() {
+    return NativeHost::socketNameFor(QProcessEnvironment::systemEnvironment());
+}
+
+// `chathub --start|--stop|--state <app>` asks the running Chathub to start,
+// turn off or report one of its desktop apps (zalo-cli uses it).
+int sendCommand(int argc, char *argv[]) {
+    QCoreApplication core(argc, argv);
+    const QStringList args = core.arguments();
+    if (args.size() != 3) {
+        fprintf(stderr, "usage: chathub --start|--stop|--state telegram|slack|zalo\n");
+        return 2;
+    }
+    QByteArray reply;
+    if (!SingleInstance::send(instanceName(), args[1].mid(2).toUtf8() + " " + args[2].toUtf8(), &reply)) {
+        fprintf(stderr, "Chathub is not running\n");
+        return 3;
+    }
+    if (reply.startsWith("ok")) {
+        if (reply.size() > 3)
+            printf("%s\n", reply.mid(3).constData());
+        return 0;
+    }
+    fprintf(stderr, "chathub: %s\n", reply.isEmpty() ? "no answer (an older Chathub?)" : reply.mid(6).constData());
+    return 1;
+}
+
+}  // namespace
 
 int main(int argc, char *argv[]) {
+    if (argc > 1 && (!qstrcmp(argv[1], "--start") || !qstrcmp(argv[1], "--stop") || !qstrcmp(argv[1], "--state")))
+        return sendCommand(argc, argv);
+
     // Screen sharing in calls goes through PipeWire and the desktop portal on
     // Wayland; Chromium keeps that capturer behind a feature flag.
     if (qEnvironmentVariableIsEmpty("QTWEBENGINE_CHROMIUM_FLAGS"))
@@ -56,7 +95,7 @@ int main(int argc, char *argv[]) {
     // Ctrl+Q quits for real.
     app.setQuitOnLastWindowClosed(false);
 
-    SingleInstance instance(QString("chathub-%1").arg(qEnvironmentVariable("USER", "user")));
+    SingleInstance instance(instanceName());
     if (instance.forwardToRunning())
         return 0;
     instance.listen();
@@ -88,6 +127,8 @@ int main(int argc, char *argv[]) {
     qmlRegisterType<HubCompositor>("Chathub", 1, 0, "HubCompositor");
     qmlRegisterType<HubSurfaceItem>("Chathub", 1, 0, "HubSurfaceItem");
     NativeHost nativeHost(&services);
+    instance.setHandler([&nativeHost](const QByteArray &line) { return nativeHost.command(QString::fromUtf8(line)); });
+    ZaloTools zaloTools;
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
@@ -100,6 +141,7 @@ int main(int argc, char *argv[]) {
     context->setContextProperty("googleSignIn", &googleSignIn);
     context->setContextProperty("instance", &instance);
     context->setContextProperty("nativeHost", &nativeHost);
+    context->setContextProperty("zaloTools", &zaloTools);
     context->setContextProperty("startHidden", startHidden);
     context->setContextProperty("downloadDirectory",
                                 QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));

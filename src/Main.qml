@@ -73,7 +73,7 @@ HubCompositor {
         sizeFollowsWindow: true
         // An integer scale (Qt's compositor has no fractional scaling): on a
         // 1.25x monitor the apps draw at 2x and the scene scales them down.
-        scaleFactor: Math.ceil(win.devicePixelRatio)
+        scaleFactor: Math.ceil(win.hostScale)
 
     window: ApplicationWindow {
     id: win
@@ -92,6 +92,25 @@ HubCompositor {
     Material.roundedScale: theme.radius
 
     property bool quitting: false
+
+    // The window's scale, kept by hand: moved to a monitor with another
+    // scale, the window's devicePixelRatio did not always say it had changed,
+    // which left the apps' output scale behind and drew them at half size.
+    property real hostScale: devicePixelRatio
+    function checkScale() {
+        if (hostScale === devicePixelRatio)
+            return
+        console.warn("Chathub: window scale %1 -> %2 on %3".arg(hostScale).arg(devicePixelRatio).arg(screen ? screen.name : "?"))
+        hostScale = devicePixelRatio
+    }
+    onScreenChanged: checkScale()
+    onDevicePixelRatioChanged: checkScale()
+    Timer {
+        interval: 1000
+        running: true
+        repeat: true
+        onTriggered: win.checkScale()
+    }
 
     function bringForward() {
         win.show()
@@ -201,6 +220,7 @@ HubCompositor {
                     delegate: ServicePane {
                         id: view
                         outputScale: output.scaleFactor
+                        windowScale: win.hostScale
                         readonly property bool onLeft: content.split && index === services.splitLeft
                         readonly property bool onRight: content.split && index === services.splitRight
 

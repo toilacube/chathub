@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QFile>
+#include <QInputMethodEvent>
 #include <QLocalSocket>
 #include <QMouseEvent>
 #include <QQmlContext>
@@ -52,6 +53,62 @@ QString DebugSocket::command(const QString &line) {
         QMouseEvent release(QEvent::MouseButtonRelease, p, p, g, b, Qt::NoButton, Qt::NoModifier);
         QCoreApplication::sendEvent(m_window, &release);
         return "ok";
+    }
+    // wheel <x> <y> <dy>: a mouse wheel, one notch is 120.
+    // wheel <x> <y> <dy> finger: a touchpad swipe of dy pixels, as Qt sends it
+    // (begin and end without a delta).
+    if (cmd == "wheel") {
+        const QPointF p(a.value(0).toDouble(), a.value(1).toDouble());
+        const QPointF g = m_window->mapToGlobal(p);
+        QMouseEvent move(QEvent::MouseMove, p, p, g, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(m_window, &move);
+        const int dy = a.value(2).toInt();
+        if (a.value(3) != "finger") {
+            QWheelEvent wheel(p, g, QPoint(), QPoint(0, dy), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(m_window, &wheel);
+            return "ok";
+        }
+        auto send = [&](Qt::ScrollPhase phase, QPoint pixels) {
+            QWheelEvent wheel(p, g, pixels, pixels * 2, Qt::NoButton, Qt::NoModifier, phase, false,
+                              Qt::MouseEventSynthesizedBySystem);
+            QCoreApplication::sendEvent(m_window, &wheel);
+        };
+        send(Qt::ScrollBegin, {});
+        for (int i = 0; i < 4; ++i)
+            send(Qt::ScrollUpdate, {0, dy / 4});
+        send(Qt::ScrollEnd, {});
+        return "ok";
+    }
+    // ime preedit <text> | ime commit <text> | ime replace <from> <length> <text>
+    // (from counts characters from the cursor): what fcitx5 sends. ime query.
+    if (cmd == "ime") {
+        QObject *focus = m_window->focusObject();
+        if (!focus)
+            return "no focus object";
+        const bool replace = a.value(0) == "replace";
+        const QString text = line.section(' ', replace ? 4 : 2);
+        QList<QInputMethodEvent::Attribute> attrs;
+        if (a.value(0) == "preedit")
+            attrs.append({QInputMethodEvent::Cursor, int(text.size()), 1});
+        QInputMethodEvent e(a.value(0) == "preedit" ? text : QString(), attrs);
+        if (a.value(0) == "commit")
+            e.setCommitString(text);
+        if (replace)
+            e.setCommitString(text, a.value(1).toInt(), a.value(2).toInt());
+        if (a.value(0) == "query") {  // ime query: what the input method sees
+            QInputMethodQueryEvent q(Qt::ImEnabled | Qt::ImSurroundingText | Qt::ImCursorPosition | Qt::ImCursorRectangle);
+            QCoreApplication::sendEvent(focus, &q);
+            return QString("enabled=%1 text=%2 cursor=%3 rect=%4,%5 %6x%7")
+                .arg(q.value(Qt::ImEnabled).toBool())
+                .arg(q.value(Qt::ImSurroundingText).toString())
+                .arg(q.value(Qt::ImCursorPosition).toInt())
+                .arg(q.value(Qt::ImCursorRectangle).toRectF().x())
+                .arg(q.value(Qt::ImCursorRectangle).toRectF().y())
+                .arg(q.value(Qt::ImCursorRectangle).toRectF().width())
+                .arg(q.value(Qt::ImCursorRectangle).toRectF().height());
+        }
+        QCoreApplication::sendEvent(focus, &e);
+        return QString("sent to ") + focus->metaObject()->className();
     }
     return "unknown command";
 }

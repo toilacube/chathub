@@ -5,7 +5,7 @@ import QtQuick.Layouts
 import Chathub
 
 // Per-service switches: on or off, desktop notifications, sound, and
-// sleeping when unused. Every change is saved at once.
+// sleeping when unused. Every change is saved at once. Then zalo-cli.
 Dialog {
     id: dialog
 
@@ -22,6 +22,9 @@ Dialog {
     }
 
     Overlay.modal: Rectangle { color: Colors.overlay }
+
+    // zalo-cli may have been installed or removed since.
+    onAboutToShow: zaloTools.refresh()
 
     // Material gives the header and footer panels of their own; keep the
     // dialog one flat surface.
@@ -137,6 +140,91 @@ Dialog {
             opacity: 0.6
             font.pixelSize: 12
             text: qsTr("A sleeping service frees its memory after %1 minutes out of sight and gets no messages until you open it again, so leave it off for chats you need notifications from. Turning a service off unloads it entirely; you stay signed in.").arg(services.hibernateMinutes)
+        }
+
+        // zalo-cli: Zalo from the terminal and from Claude Code, through the
+        // Zalo running here (zalo-cli starts it in Chathub when needed).
+        MenuSeparator { Layout.fillWidth: true; Layout.topMargin: 8 }
+
+        Label { text: qsTr("Zalo CLI"); font.pixelSize: 15 }
+
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            opacity: 0.6
+            font.pixelSize: 12
+            text: qsTr("Read and send Zalo messages from the terminal or from Claude Code, through the Zalo in Chathub. zalo-cli opens Zalo here when it is not running.")
+        }
+
+        GridLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 4
+            columns: 2
+            columnSpacing: 16
+            rowSpacing: 2
+
+            component Status: Label {
+                property bool ok
+                Layout.fillWidth: true
+                elide: Text.ElideMiddle
+                opacity: ok ? 1 : 0.6
+            }
+
+            Label { text: "zalo-cli" }
+            Status {
+                ok: zaloTools.cliPath !== ""
+                text: ok ? "✓ " + zaloTools.cliPath
+                         : zaloTools.source === "" ? qsTr("Zalo for Linux is not installed")
+                                                   : qsTr("Not installed")
+            }
+            Label { text: qsTr("Claude Code skills") }
+            Status {
+                ok: zaloTools.skillsInstalled
+                text: ok ? "✓ zalo, zalo-history, zalo-send" : qsTr("Not installed")
+            }
+            Label { text: qsTr("Claude Code MCP server") }
+            Status {
+                ok: zaloTools.mcpRegistered
+                text: ok ? "✓ zalo" : qsTr("Not added")
+            }
+        }
+
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Button {
+                text: qsTr("Install zalo-cli and skills")
+                enabled: zaloTools.source !== "" && !zaloTools.busy
+                         && (zaloTools.cliPath === "" || !zaloTools.skillsInstalled)
+                onClicked: zaloTools.install()
+            }
+            Button {
+                text: zaloTools.busy ? qsTr("Adding...") : qsTr("Add MCP server to Claude Code")
+                enabled: zaloTools.cliPath !== "" && !zaloTools.mcpRegistered && !zaloTools.busy
+                onClicked: zaloTools.registerMcp()
+            }
+            Button {
+                id: copyButton
+                property bool copied: false
+                text: copied ? qsTr("Copied") : qsTr("Copy example commands")
+                flat: true
+                onClicked: {
+                    zaloTools.copyExamples()
+                    copied = true
+                    copiedTimer.restart()
+                }
+                Timer { id: copiedTimer; interval: 2000; onTriggered: copyButton.copied = false }
+            }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            visible: zaloTools.error !== ""
+            wrapMode: Text.WordWrap
+            color: Colors.badge
+            font.pixelSize: 12
+            text: zaloTools.error
         }
     }
 }

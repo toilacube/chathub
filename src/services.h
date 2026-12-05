@@ -112,6 +112,8 @@ public:
     Q_INVOKABLE void reportBadge(int row, const QString &value);
     Q_INVOKABLE void setIcon(int row, const QUrl &icon);
     Q_INVOKABLE void sleep(int row);
+    // Wakes a sleeping service without showing it (it counts as just seen).
+    void wake(int row);
     Q_INVOKABLE void step(int delta);
     Q_INVOKABLE int indexOf(const QString &id) const;
     Q_INVOKABLE bool keepsInside(int row, const QUrl &url) const;

@@ -16,6 +16,7 @@ Item {
     property bool windowActive: false
     // The wl_output scale the apps draw at (an integer).
     property real outputScale: 1
+    property real windowScale: 1
 
     readonly property string serviceId: model.serviceId
     readonly property bool isCurrent: services.current === index
@@ -64,16 +65,18 @@ Item {
         id: area
         anchors.fill: parent
         clip: true
-        onWidthChanged: root.configure()
-        onHeightChanged: root.configure()
 
         // Qt sizes a window as its buffer / the window's scale. When those
         // differ (a fractional monitor), draw the apps in a layer scaled to fit.
         Item {
             id: appLayer
-            readonly property real k: root.Window.window ? root.Window.window.devicePixelRatio / root.outputScale : 1
+            readonly property real k: root.windowScale / root.outputScale
             width: area.width / k
             height: area.height / k
+            // A new scale changes this size, not the pane's. Once both sides
+            // and k have settled: one configure, not one per binding.
+            onWidthChanged: Qt.callLater(root.configure)
+            onHeightChanged: Qt.callLater(root.configure)
             scale: k
             transformOrigin: Item.TopLeft
         }
