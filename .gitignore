@@ -3,3 +3,5 @@
 /pkgbuild/pkg/
 /pkgbuild/src/
 *.pkg.tar.*
+/rune/target/
+/rune/tests/ui/shots/

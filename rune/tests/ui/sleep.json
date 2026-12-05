@@ -1,0 +1,10 @@
+[
+  {"t": 2.0, "type": "mark", "name": "01-awake"},
+  {"t": 7.0, "type": "mark", "name": "02-asleep"},
+  {"t": 7.5, "type": "click", "x": 32, "y": 250},
+  {"t": 12.0, "type": "mark", "name": "03-whatsapp-woke"},
+  {"t": 12.5, "type": "key", "name": "d", "ctrl": true, "shift": true},
+  {"t": 13.5, "type": "mark", "name": "04-dnd"},
+  {"t": 14.0, "type": "key", "name": "q", "ctrl": true},
+  {"t": 19.0, "type": "mark", "name": "99-end"}
+]
