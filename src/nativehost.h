@@ -98,8 +98,13 @@ private:
     void pullHostClipboard();
     QString wrapperDir();
     QProcessEnvironment environmentFor(const App &app);
-    // Main processes of the app that are not Chathub's own.
-    QList<qint64> outsidePids(const QString &id) const;
+    // Main processes of the app: Chathub's own (its children, or copies on its
+    // display) or the others.
+    QList<qint64> mainPids(const QString &id, bool ours) const;
+    QList<qint64> outsidePids(const QString &id) const { return mainPids(id, false); }
+    QList<qint64> ownPids(const QString &id) const { return mainPids(id, true); }
+    bool processAlive(const QString &id) const;
+    void startWhenGone(const QString &id, int triesLeft);
     void markElsewhere(const QString &id, const QList<qint64> &pids);
     void waitUntilGone(const QString &id, int triesLeft);
     QString nameOf(const QString &id) const;

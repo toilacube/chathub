@@ -167,11 +167,17 @@ void NativeHost::attach(QObject *compositor, QObject *window) {
     auto *watch = new QTimer(this);
     watch->setInterval(3000);
     connect(watch, &QTimer::timeout, this, [this] {
-        for (const App &app : std::as_const(m_apps))
-            if (state(app.id) == "elsewhere" && !app.exe.pattern().isEmpty() && outsidePids(app.id).isEmpty()) {
+        for (const App &app : std::as_const(m_apps)) {
+            if (app.exe.pattern().isEmpty())
+                continue;
+            const QString s = state(app.id);
+            // ... and when a copy it took over (see finished()) quits.
+            if ((s == "elsewhere" && outsidePids(app.id).isEmpty())
+                || (s == "running" && !processAlive(app.id) && ownPids(app.id).isEmpty())) {
                 setState(app.id, "stopped");
                 syncWithModel();
             }
+        }
     });
     watch->start();
 }
@@ -180,7 +186,21 @@ QString NativeHost::nameOf(const QString &id) const {
     return m_services->index(m_services->indexOf(id)).data(ServiceModel::NameRole).toString();
 }
 
-QList<qint64> NativeHost::outsidePids(const QString &id) const {
+namespace {
+
+bool hasEnv(qint64 pid, const QByteArray &entry) {
+    QFile environ(QString("/proc/%1/environ").arg(pid));
+    return environ.open(QIODevice::ReadOnly) && environ.readAll().split('\0').contains(entry);
+}
+
+// zalo-cli's background Zalo (no window) runs with ZALO_SERVER=1.
+bool isZaloServer(qint64 pid) {
+    return hasEnv(pid, "ZALO_SERVER=1");
+}
+
+}  // namespace
+
+QList<qint64> NativeHost::mainPids(const QString &id, bool ours) const {
     QList<qint64> out;
     const QRegularExpression exe = m_apps.value(id).exe;
     if (exe.pattern().isEmpty())
@@ -199,22 +219,11 @@ QList<qint64> NativeHost::outsidePids(const QString &id) const {
         QFile cmdline(QString("/proc/%1/cmdline").arg(pid));
         if (!cmdline.open(QIODevice::ReadOnly) || cmdline.readAll().contains("--type="))
             continue;
-        if (serviceForClient(pid) == id)
-            continue;  // Chathub's own copy
-        out << pid;
+        if ((serviceForClient(pid) == id) == ours)
+            out << pid;
     }
     return out;
 }
-
-namespace {
-
-// zalo-cli's background Zalo (no window) runs with ZALO_SERVER=1.
-bool isZaloServer(qint64 pid) {
-    QFile environ(QString("/proc/%1/environ").arg(pid));
-    return environ.open(QIODevice::ReadOnly) && environ.readAll().split('\0').contains("ZALO_SERVER=1");
-}
-
-}  // namespace
 
 void NativeHost::markElsewhere(const QString &id, const QList<qint64> &pids) {
     if (std::any_of(pids.cbegin(), pids.cend(), isZaloServer))
@@ -367,6 +376,10 @@ void NativeHost::start(const QString &id) {
         markElsewhere(id, outside);
         return;
     }
+    if (!ownPids(id).isEmpty()) {
+        setState(id, "running");
+        return;
+    }
 
     const QProcessEnvironment env = environmentFor(app);
     for (const QString &arg : app.args)
@@ -422,6 +435,13 @@ void NativeHost::finished(const QString &id, int code, QProcess::ExitStatus stat
         setState(id, "stopped");
         return;
     }
+    // It started itself again on Chathub's display (Telegram after an
+    // update): keep that copy.
+    if (!ownPids(id).isEmpty()) {
+        r.quickExits = 0;
+        setState(id, "running");
+        return;
+    }
     if (quick && status == QProcess::NormalExit && code == 0) {
         // The apps hand over to a copy already running and exit.
         markElsewhere(id, outsidePids(id));
@@ -444,9 +464,34 @@ void NativeHost::finished(const QString &id, int code, QProcess::ExitStatus stat
     });
 }
 
+bool NativeHost::processAlive(const QString &id) const {
+    const QPointer<QProcess> p = m_running.value(id).process;
+    return p && p->state() != QProcess::NotRunning;
+}
+
+// Starts the app once Chathub's copies that are not its children are gone.
+void NativeHost::startWhenGone(const QString &id, int triesLeft) {
+    QTimer::singleShot(500, this, [this, id, triesLeft] {
+        if (m_quitting || state(id) != "starting")
+            return;
+        const QList<qint64> pids = ownPids(id);
+        if (pids.isEmpty() || triesLeft <= 0) {
+            for (qint64 pid : pids)
+                ::kill(pid_t(pid), SIGKILL);
+            setState(id, "stopped");
+            start(id);
+            return;
+        }
+        startWhenGone(id, triesLeft - 1);
+    });
+}
+
 void NativeHost::stop(const QString &id) {
     Running &r = m_running[id];
     if (!r.process || r.process->state() == QProcess::NotRunning) {
+        if (r.state == "running")  // a copy it took over
+            for (qint64 pid : ownPids(id))
+                ::kill(pid_t(pid), SIGTERM);
         setState(id, "stopped");
         return;
     }
@@ -471,14 +516,18 @@ void NativeHost::restart(const QString &id) {
             if (p && p->state() != QProcess::NotRunning)
                 p->kill();
         });
+    } else if (const QList<qint64> own = ownPids(id); r.state == "running" && !own.isEmpty()) {
+        for (qint64 pid : own)
+            ::kill(pid_t(pid), SIGTERM);
+        setState(id, "starting");
+        startWhenGone(id, 20);
     } else {
         start(id);
     }
 }
 
 void NativeHost::reopen(const QString &id) {
-    const Running &r = m_running.value(id);
-    if (!r.process || r.process->state() == QProcess::NotRunning)
+    if (!processAlive(id) && ownPids(id).isEmpty())
         return start(id);
     const App &app = m_apps.value(id);
     QProcess p;
@@ -494,6 +543,10 @@ void NativeHost::stopAll() {
     m_quitting = true;
     m_clipboardWatch.kill();
     m_clipboardWatch.waitForFinished(1000);
+    for (const App &app : std::as_const(m_apps))
+        if (!processAlive(app.id) && state(app.id) == "running")
+            for (qint64 pid : ownPids(app.id))
+                ::kill(pid_t(pid), SIGTERM);
     QList<QProcess *> live;
     for (Running &r : m_running)
         if (r.process && r.process->state() != QProcess::NotRunning) {
@@ -517,6 +570,14 @@ QString NativeHost::serviceForClient(qint64 pid) const {
         const QString stat = QString::fromLatin1(f.readAll());
         p = stat.mid(stat.lastIndexOf(')') + 2).split(' ').value(1).toLongLong();
     }
+    // An app can start itself again (Telegram does after an update). The new
+    // copy is no longer Chathub's child, but it still uses Chathub's display.
+    if (!hasEnv(pid, "WAYLAND_DISPLAY=" + m_socketName.toUtf8()))
+        return {};
+    const QString path = QFileInfo(QString("/proc/%1/exe").arg(pid)).symLinkTarget();
+    for (const App &app : m_apps)
+        if (!path.isEmpty() && !app.exe.pattern().isEmpty() && app.exe.match(path).hasMatch())
+            return app.id;
     return {};
 }
 

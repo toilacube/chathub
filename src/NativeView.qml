@@ -86,6 +86,7 @@ Item {
     Component {
         id: windowComponent
         HubSurfaceItem {
+            id: surfaceItem
             property var toplevel
             property bool dialog: false
             objectName: "native-" + root.serviceId + (dialog ? "-dialog" : "")
@@ -108,8 +109,8 @@ Item {
             Component.onCompleted: place()
             Connections {
                 target: appLayer
-                function onWidthChanged() { parent.place() }
-                function onHeightChanged() { parent.place() }
+                function onWidthChanged() { surfaceItem.place() }
+                function onHeightChanged() { surfaceItem.place() }
             }
             z: dialog ? 10 : 0
             onSurfaceDestroyed: {

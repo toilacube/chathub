@@ -360,6 +360,7 @@ private slots:
         const QByteArray oldData = qgetenv("XDG_DATA_HOME");
         qputenv("HOME", home.path().toUtf8());
         qputenv("XDG_DATA_HOME", (home.path() + "/.local/share").toUtf8());
+        qputenv("CHATHUB_WAYLAND_SOCKET", "chathub-test-" + QByteArray::number(QCoreApplication::applicationPid()));
         for (const auto &app : NativeHost::apps(QProcessEnvironment::systemEnvironment()))
             if (app.id == "slack")
                 QCOMPARE(app.program, slack);
@@ -371,6 +372,7 @@ private slots:
         NativeHost host(&model);
         qputenv("HOME", oldHome);
         oldData.isNull() ? qunsetenv("XDG_DATA_HOME") : qputenv("XDG_DATA_HOME", oldData);
+        qunsetenv("CHATHUB_WAYLAND_SOCKET");
         host.start("slack");
         QCOMPARE(host.state("slack"), QString("elsewhere"));
         QCOMPARE(host.message("slack"), QString("Slack is open outside Chathub."));
@@ -382,6 +384,49 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(host.state("slack") != "elsewhere" && host.state("slack") != "stopped"
                                  && host.message("slack") != "Closing Slack outside Chathub…", 5000);
         host.stopAll();
+    }
+
+    void keepsACopyThatStartedItselfAgain()
+    {
+        // Telegram starts itself again after an update. That copy is not
+        // Chathub's child, but it uses Chathub's display, so it is Chathub's.
+        QTemporaryDir home;
+        QDir(home.path()).mkpath(".local/share/slack-desktop");
+        const QString slack = home.path() + "/.local/share/slack-desktop/slack";
+        QVERIFY(QFile::copy(QStandardPaths::findExecutable("sleep"), slack));
+        const QByteArray socket = "chathub-test-" + QByteArray::number(QCoreApplication::applicationPid());
+        const QByteArray oldHome = qgetenv("HOME");
+        const QByteArray oldData = qgetenv("XDG_DATA_HOME");
+        qputenv("HOME", home.path().toUtf8());
+        qputenv("XDG_DATA_HOME", (home.path() + "/.local/share").toUtf8());
+        qputenv("CHATHUB_WAYLAND_SOCKET", socket);
+        for (const auto &app : NativeHost::apps(QProcessEnvironment::systemEnvironment()))
+            if (app.id == "slack")
+                QCOMPARE(app.program, slack);
+        ServiceModel model(home.filePath("settings.ini"));
+        NativeHost host(&model);
+        qputenv("HOME", oldHome);
+        oldData.isNull() ? qunsetenv("XDG_DATA_HOME") : qputenv("XDG_DATA_HOME", oldData);
+        qunsetenv("CHATHUB_WAYLAND_SOCKET");
+        QCOMPARE(host.socketName(), QString::fromUtf8(socket));
+
+        QProcess copy;
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert("WAYLAND_DISPLAY", socket);
+        copy.setProcessEnvironment(env);
+        copy.setProgram(slack);
+        copy.setArguments({"60"});
+        qint64 pid = 0;
+        QVERIFY(copy.startDetached(&pid));
+        const QString exe = QString("/proc/%1/exe").arg(pid);
+        QCOMPARE(QFileInfo(exe).symLinkTarget(), slack);
+
+        QCOMPARE(host.serviceForClient(pid), QString("slack"));
+        host.start("slack");  // keeps that copy instead of starting another
+        QCOMPARE(host.state("slack"), QString("running"));
+        host.stop("slack");
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(exe).symLinkTarget().isEmpty(), 5000);
+        QCOMPARE(host.state("slack"), QString("stopped"));
     }
 
     void keepsServiceLinksInside()
