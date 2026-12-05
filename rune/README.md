@@ -58,7 +58,7 @@ or the Omarchy language) and the Omarchy accent.
 ## Test
 
 ```sh
-DBUS_SESSION_BUS_ADDRESS=disabled: cargo test        # 41 unit tests
+DBUS_SESSION_BUS_ADDRESS=disabled: cargo test        # 42 unit tests
 cargo build --release
 python3 -I tests/ui/run.py smoke                     # end to end, English
 python3 -I tests/ui/run.py smoke --lang vi           # the same in Vietnamese

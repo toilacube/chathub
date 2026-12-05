@@ -94,7 +94,7 @@ mod tests {
         assert_eq!((p[0].x, p[0].w), (0, 400));
         assert_eq!((p[1].x, p[1].w), (406, 400));
         assert_eq!(p[1].id, m.service(1).spec.id);
-        m.set_split_ratio(0.25);
+        m.set_split_ratio(0.25, false);
         let p = panes(&m, 806, 600);
         assert_eq!((p[0].w, p[1].x, p[1].w), (200, 206, 600));
         assert_eq!(pane_at(&p, 10.0, 10.0), Some(p[0].id.as_str()));

@@ -619,14 +619,14 @@ impl Model {
         }
     }
 
-    pub fn set_split_ratio(&mut self, ratio: f64) {
-        let ratio = ratio.clamp(0.2, 0.8);
-        if (ratio - self.split_ratio).abs() < 1e-6 {
-            return;
+    /// Moves the divider; `save` writes it to the settings (at the end of a drag, not on every
+    /// pointer move).
+    pub fn set_split_ratio(&mut self, ratio: f64, save: bool) {
+        self.split_ratio = ratio.clamp(0.2, 0.8);
+        if save {
+            self.ini
+                .set("splitRatio", (self.split_ratio * 1000.0).round() / 1000.0);
         }
-        self.split_ratio = ratio;
-        self.ini
-            .set("splitRatio", (ratio * 1000.0).round() / 1000.0);
     }
 }
 
@@ -739,7 +739,15 @@ mod tests {
             assert_eq!(m.current(), slack);
             assert_eq!(m.split(), Some((slack, telegram)));
 
-            m.set_split_ratio(0.95);
+            // Moves during a drag are not saved; the end of the drag is.
+            m.set_split_ratio(0.3, false);
+            assert_eq!(m.split_ratio(), 0.3);
+            assert!(
+                !std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("splitRatio=0.3")
+            );
+            m.set_split_ratio(0.95, true);
             assert_eq!(m.split_ratio(), 0.8);
         }
         // The split and its ratio come back on the next start.

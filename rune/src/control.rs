@@ -8,27 +8,68 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub fn path(socket: &str) -> PathBuf {
-    let dir = std::env::var("XDG_RUNTIME_DIR")
-        .unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().into_owned());
-    PathBuf::from(dir).join(format!("{socket}.control"))
+fn uid() -> u32 {
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() }
 }
 
-/// Serves commands on a thread; `handle` answers each "<verb> <app>" line.
+/// In `$XDG_RUNTIME_DIR` (private to the user); without one, in the temp dir under a name
+/// that holds the uid, so two users never share it.
+pub fn path(socket: &str) -> PathBuf {
+    match std::env::var("XDG_RUNTIME_DIR") {
+        Ok(dir) if !dir.is_empty() => PathBuf::from(dir).join(format!("{socket}.control")),
+        _ => std::env::temp_dir().join(format!("{socket}-{}.control", uid())),
+    }
+}
+
+/// The uid of the process at the other end of a Unix socket.
+fn peer_uid(stream: &UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: SO_PEERCRED fills a ucred of the given length on a valid socket fd.
+    let r = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    (r == 0).then_some(cred.uid)
+}
+
+/// Serves commands on a thread, one at a time; `handle` answers each "<verb> <app>" line.
+/// Only the same user may connect: the socket is 0600 and the peer's uid is checked.
 pub fn serve(
     socket: &str,
     handle: impl Fn(String) -> String + Send + 'static,
 ) -> std::io::Result<()> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
     let p = path(socket);
-    // A socket left by a Chathub that crashed: nothing answers on it any more.
-    if UnixStream::connect(&p).is_err() {
-        let _ = std::fs::remove_file(&p);
+    // A socket left by a Chathub that crashed: nothing listens on it any more. Anything else
+    // there (a live Chathub, another user's file) is left alone, and bind fails.
+    if let Ok(meta) = std::fs::symlink_metadata(&p) {
+        let refused = matches!(UnixStream::connect(&p), Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused);
+        if refused && meta.file_type().is_socket() && meta.uid() == uid() {
+            let _ = std::fs::remove_file(&p);
+        }
     }
     let listener = UnixListener::bind(&p)?;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))?;
+    let me = uid();
     std::thread::Builder::new()
         .name("control".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
+                if peer_uid(&stream) != Some(me) {
+                    continue;
+                }
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut line = String::new();
                 if BufReader::new(&stream).read_line(&mut line).is_err() {
@@ -119,8 +160,28 @@ mod tests {
         assert_eq!(send(&socket, &["--stop".into(), "skype".into()]), 1);
         assert_eq!(send(&socket, &["--stop".into()]), 2);
         assert_eq!(send("nobody-here", &["--state".into(), "zalo".into()]), 3);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path(&socket))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
         remove(&socket);
         assert!(!path(&socket).exists());
+
+        // A stale socket (nothing listens) is replaced; a plain file is left alone.
+        let stale = format!("{socket}-stale");
+        drop(UnixListener::bind(path(&stale)).unwrap());
+        serve(&stale, |_| "ok".into()).unwrap();
+        assert_eq!(send(&stale, &["--state".into(), "zalo".into()]), 0);
+        remove(&stale);
+        let file = format!("{socket}-file");
+        std::fs::write(path(&file), "not a socket").unwrap();
+        assert!(serve(&file, |_| "ok".into()).is_err());
+        assert_eq!(
+            std::fs::read_to_string(path(&file)).unwrap(),
+            "not a socket"
+        );
     }
 
     #[test]

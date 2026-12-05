@@ -855,9 +855,11 @@ fn on_quit(s: &mut Hub, _: &mut Tx) {
         s.quit_sent = true;
         s.send(Input::Quit);
     }
+    // The compositor gives the apps 4 s to quit, then 2 s more before SIGKILL (Supervisor's
+    // Drop): wait a little longer than both.
     let (lock, cv) = &*s.comp_done;
     let done = lock.lock().unwrap();
-    let _ = cv.wait_timeout_while(done, Duration::from_secs(6), |d| !*d);
+    let _ = cv.wait_timeout_while(done, Duration::from_secs(8), |d| !*d);
 }
 
 fn reopen(_: &mut Hub, _: bool, _: &mut Tx) -> bool {

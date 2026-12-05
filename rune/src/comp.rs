@@ -489,12 +489,11 @@ impl Hub {
         let target = if self.active {
             self.space
                 .elements()
-                .filter(|w| {
+                .rfind(|w| {
                     self.wins.iter().any(|x| {
                         &x.window == *w && x.service.as_deref() == Some(self.current.as_str())
                     })
                 })
-                .next_back()
                 .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()))
         } else {
             None

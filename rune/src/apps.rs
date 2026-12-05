@@ -14,7 +14,9 @@ pub struct App {
     pub env: Vec<(String, String)>,
     /// Why it cannot start, when it cannot.
     pub missing: String,
-    /// The resolved executable of a copy running outside Chathub. Empty: never looked for.
+    /// The executable of a copy running outside Chathub: a resolved path, or `<dir>/**/<file>`
+    /// for a file of that name anywhere under a directory of that name (see
+    /// [`exe_matches_path`]). Empty: never looked for.
     pub exe: String,
     /// Arguments that ask a running copy to quit (Telegram's -quit); others get SIGTERM.
     pub quit_args: Vec<String>,
@@ -122,6 +124,8 @@ pub fn apps(env: &Env) -> Vec<App> {
     if zalo.program.is_empty() {
         zalo.missing = "Zalo for Linux is not installed (zalo-linux: bin/install-user).".into();
     }
+    // The launcher execs zalo-linux's Electron, so the running copy is that Electron.
+    zalo.exe = "/zalo-linux/**/electron".into();
 
     let mut out = vec![zalo, slack, telegram];
     for app in &mut out {
@@ -141,6 +145,26 @@ pub fn apps(env: &Env) -> Vec<App> {
         app.quit_args.clear();
     }
     out
+}
+
+/// Whether the executable path of a process (as `/proc/<pid>/exe` shows it; an updated binary
+/// shows as "path (deleted)") is the app's `exe`: the same path, or for `<dir>/**/<file>` a
+/// file named `<file>` somewhere under a directory named `<dir>`.
+pub fn exe_matches_path(exe: &str, path: &str) -> bool {
+    if exe.is_empty() {
+        return false;
+    }
+    let path = path.strip_suffix(" (deleted)").unwrap_or(path);
+    match exe.split_once("/**/") {
+        None => path == exe,
+        Some((dir, file)) => {
+            let dir = format!("{dir}/");
+            path.find(&dir).is_some_and(|i| {
+                let rest = &path[i + dir.len()..];
+                rest == file || rest.ends_with(&format!("/{file}"))
+            })
+        }
+    }
 }
 
 /// Splits a command line as `QProcess::splitCommand` does: on spaces, with double quotes
@@ -265,9 +289,29 @@ mod tests {
             slack.exe,
             canonical(&format!("{h}/.local/share/slack-desktop/slack"))
         );
+        let zalo = apps(&env).into_iter().find(|a| a.id == "zalo").unwrap();
+        assert_eq!(zalo.exe, "/zalo-linux/**/electron");
         env.insert("CHATHUB_PROFILE_DIR".into(), "/p".into());
         assert!(apps(&env).into_iter().all(|a| a.exe.is_empty()));
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn matches_running_executables() {
+        let zalo = "/zalo-linux/**/electron";
+        let at = "/home/u/Work/zalo-linux/build/electron/electron";
+        assert!(exe_matches_path(zalo, at));
+        assert!(exe_matches_path(zalo, &format!("{at} (deleted)")));
+        assert!(exe_matches_path(zalo, "/opt/zalo-linux/electron"));
+        // Not another app's Electron, nor a file that only starts with the name.
+        assert!(!exe_matches_path(zalo, "/usr/lib/slack/electron"));
+        assert!(!exe_matches_path(zalo, "/opt/zalo-linux/electron-helper"));
+        assert!(!exe_matches_path(zalo, "/opt/my-zalo-linux/electron"));
+        let slack = "/usr/lib/slack/slack";
+        assert!(exe_matches_path(slack, slack));
+        assert!(exe_matches_path(slack, "/usr/lib/slack/slack (deleted)"));
+        assert!(!exe_matches_path(slack, "/usr/lib/slack/slack2"));
+        assert!(!exe_matches_path("", "/usr/bin/foot"));
     }
 
     #[test]

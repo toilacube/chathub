@@ -452,7 +452,7 @@ fn divider(s: &Hub, p: &Palette) -> El {
                 d.data = s.panes.first().map_or(0.0, |p| p.w as f32);
             }
             let ratio = layout::ratio_for(s.size.0, d.data + d.dx);
-            s.model.set_split_ratio(ratio);
+            s.model.set_split_ratio(ratio, d.phase == rune::Phase::Up);
             s.sync();
         })
 }

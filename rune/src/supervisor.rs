@@ -148,12 +148,9 @@ impl Supervisor {
         }
         // The apps run once per user: a second copy would only bring up the window of the one
         // outside Chathub.
-        if !self.outside_pids(id).is_empty() {
-            self.set(
-                id,
-                State::Elsewhere,
-                format!("{} is open outside Chathub.", Self::name(id)),
-            );
+        let outside = self.outside_pids(id);
+        if !outside.is_empty() {
+            self.mark_elsewhere(id, &outside);
             return;
         }
         if !self.own_pids(id).is_empty() {
@@ -211,6 +208,15 @@ impl Supervisor {
                 format!("Could not start {}: {e}", app.program),
             ),
         }
+    }
+
+    fn mark_elsewhere(&mut self, id: &str, pids: &[u32]) {
+        let message = if pids.iter().any(|&p| is_zalo_server(p)) {
+            "Zalo is running in the background for zalo-cli.".to_string()
+        } else {
+            format!("{} is open outside Chathub.", Self::name(id))
+        };
+        self.set(id, State::Elsewhere, message);
     }
 
     /// The environment of a native app: Chathub's display, Wayland for every toolkit, and the
@@ -275,23 +281,31 @@ impl Supervisor {
         let pid = child.id();
         if !app.quit_args.is_empty() {
             let mut cmd = Command::new(&app.program);
-            cmd.args(app.args.iter().chain(&app.quit_args))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
+            cmd.args(app.args.iter().chain(&app.quit_args));
             self.environment(&mut cmd, &app);
-            if cmd.spawn().is_ok() {
+            if spawn_and_reap(cmd) {
                 return;
             }
         }
         terminate(pid);
     }
 
-    /// The app runs outside Chathub: closes that copy, then starts the app here.
+    /// The app runs outside Chathub: closes that copy, then starts the app here. zalo-cli's
+    /// background Zalo is stopped through zalo-cli, so it knows; other copies get SIGTERM
+    /// (Electron and Telegram quit cleanly on it, as on logout).
     pub fn take_over(&mut self, id: &str) {
         let pids = self.outside_pids(id);
-        for pid in &pids {
-            terminate(*pid);
+        let asked = pids.iter().any(|&p| is_zalo_server(p))
+            && in_path("zalo-cli")
+            && spawn_and_reap({
+                let mut c = Command::new("zalo-cli");
+                c.arg("stop");
+                c
+            });
+        if !asked {
+            for pid in &pids {
+                terminate(*pid);
+            }
         }
         self.set(
             id,
@@ -407,16 +421,13 @@ impl Supervisor {
         }
         if quick && code == Some(0) {
             // The apps hand over to a copy already running and exit.
-            let state = if self.outside_pids(id).is_empty() {
-                State::Stopped
+            let outside = self.outside_pids(id);
+            if outside.is_empty() {
+                // No copy to hand over to (it quit meanwhile): the pane offers Start.
+                self.set(id, State::Stopped, "");
             } else {
-                State::Elsewhere
-            };
-            self.set(
-                id,
-                state,
-                format!("{} is open outside Chathub.", Self::name(id)),
-            );
+                self.mark_elsewhere(id, &outside);
+            }
             return;
         }
         if quick && tail.contains("zalo-cli stop") {
@@ -464,7 +475,7 @@ impl Supervisor {
         procs()
             .into_iter()
             .filter(|&pid| pid != mine && !children.contains(&pid))
-            .filter(|&pid| exe_matches(pid, &app.exe))
+            .filter(|&pid| exe_matches(pid, &app.exe) && is_main_process_of_mine(pid))
             .filter(|&pid| (wayland_display(pid).as_deref() == Some(self.socket.as_str())) == ours)
             .collect()
     }
@@ -499,13 +510,29 @@ impl Supervisor {
     }
 }
 
+/// How long the apps get to quit on SIGTERM when Chathub quits, before SIGKILL.
+const KILL_AFTER: Duration = Duration::from_secs(2);
+
 impl Drop for Supervisor {
+    /// The last resort when Chathub quits: SIGTERM, then SIGKILL for an app that ignores it (a
+    /// hung Electron, a "really quit?" prompt), so quitting never waits on an app for long.
     fn drop(&mut self) {
-        for r in self.running.values_mut() {
-            if let Some(child) = r.child.as_mut() {
-                terminate(child.id());
-                let _ = child.wait();
-            }
+        let mut children: Vec<Child> = self
+            .running
+            .values_mut()
+            .filter_map(|r| r.child.take())
+            .collect();
+        for child in &children {
+            terminate(child.id());
+        }
+        let until = Instant::now() + KILL_AFTER;
+        while !children.is_empty() && Instant::now() < until {
+            children.retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        for mut child in children {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -555,14 +582,58 @@ fn procs() -> Vec<u32> {
         .unwrap_or_default()
 }
 
-/// An updated binary shows as "path (deleted)".
 fn exe_matches(pid: u32, exe: &str) -> bool {
     std::fs::read_link(format!("/proc/{pid}/exe"))
-        .map(|p| {
-            let p = p.to_string_lossy();
-            p == exe || p.strip_suffix(" (deleted)") == Some(exe)
-        })
+        .map(|p| crate::apps::exe_matches_path(exe, &p.to_string_lossy()))
         .unwrap_or(false)
+}
+
+/// A process of this user that is an app's main process: Electron's and Chromium's helpers
+/// (renderer, GPU...) carry `--type=`, the main process does not. Another user's processes are
+/// never ours to report or to signal.
+fn is_main_process_of_mine(pid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions.
+    let me = unsafe { libc::geteuid() };
+    let Ok(meta) = std::fs::metadata(format!("/proc/{pid}")) else {
+        return false;
+    };
+    if meta.uid() != me {
+        return false;
+    }
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .is_ok_and(|c| !c.windows(7).any(|w| w == b"--type="))
+}
+
+fn has_env(pid: u32, entry: &[u8]) -> bool {
+    std::fs::read(format!("/proc/{pid}/environ"))
+        .is_ok_and(|env| env.split(|&b| b == 0).any(|kv| kv == entry))
+}
+
+/// zalo-cli's background Zalo (no window) runs with ZALO_SERVER=1.
+fn is_zalo_server(pid: u32) -> bool {
+    has_env(pid, b"ZALO_SERVER=1")
+}
+
+fn in_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(program).is_file()))
+}
+
+/// Runs a short helper command without leaving a zombie behind.
+fn spawn_and_reap(mut cmd: Command) -> bool {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match cmd.spawn() {
+        Ok(mut child) => {
+            let _ = std::thread::Builder::new()
+                .name("reap".into())
+                .spawn(move || child.wait());
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 fn wayland_display(pid: u32) -> Option<String> {

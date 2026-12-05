@@ -191,28 +191,44 @@ impl Shared {
     }
 }
 
+/// The sending half of the CDP pipe. Messages go through a queue to a writer thread, so a
+/// browser that stops reading never blocks the caller (the compositor thread, or the reader
+/// thread while it holds `Shared`); the writer ends when the last `Wire` is dropped or the pipe
+/// breaks.
 #[derive(Clone)]
 struct Wire {
-    out: Arc<Mutex<PipeWriter>>,
-    next: Arc<Mutex<u64>>,
+    out: std::sync::mpsc::Sender<Vec<u8>>,
+    next: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Wire {
+    fn new(mut pipe: PipeWriter) -> Wire {
+        let (out, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let _ = std::thread::Builder::new()
+            .name("devtools-write".into())
+            .spawn(move || {
+                for bytes in rx {
+                    if let Err(e) = pipe.write_all(&bytes) {
+                        eprintln!("[web] write: {e}");
+                        return;
+                    }
+                }
+            });
+        Wire {
+            out,
+            next: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+
     fn send(&self, session: Option<&str>, method: &str, params: Value) {
-        let id = {
-            let mut n = self.next.lock().unwrap();
-            *n += 1;
-            *n
-        };
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let mut msg = json!({ "id": id, "method": method, "params": params });
         if let Some(s) = session {
             msg["sessionId"] = json!(s);
         }
         let mut bytes = serde_json::to_vec(&msg).unwrap_or_default();
         bytes.push(0);
-        if let Err(e) = self.out.lock().unwrap().write_all(&bytes) {
-            eprintln!("[web] write {method}: {e}");
-        }
+        let _ = self.out.send(bytes);
     }
 }
 
@@ -564,10 +580,7 @@ fn start(p: Pipes, downloads: String, shared: Arc<Mutex<Shared>>, emit: Emit) ->
     // The child has its copies now; ours must close, or EOF never comes when it exits.
     drop(p.child_in);
     drop(p.child_out);
-    let wire = Wire {
-        out: Arc::new(Mutex::new(p.ours_w)),
-        next: Arc::new(Mutex::new(0)),
-    };
+    let wire = Wire::new(p.ours_w);
     wire.send(
         None,
         "Target.setDiscoverTargets",
