@@ -53,6 +53,9 @@ struct Running {
     restart_at: Option<Instant>,
     /// Waiting for the copy outside Chathub to go before starting ours.
     take_over_until: Option<Instant>,
+    /// When the copies still outside get SIGTERM: asking (`zalo-cli stop`) did not work, or
+    /// it only closed zalo-cli's background Zalo and a window copy is left.
+    take_over_term_at: Option<Instant>,
     output: Arc<Mutex<Vec<u8>>>,
 }
 
@@ -257,6 +260,7 @@ impl Supervisor {
         let r = self.running.entry(id.to_string()).or_default();
         r.restart_at = None;
         r.take_over_until = None;
+        r.take_over_term_at = None;
         let Some(child) = r.child.as_mut() else {
             // A copy that started itself again on our display.
             for pid in &own {
@@ -314,6 +318,7 @@ impl Supervisor {
         );
         let r = self.running.entry(id.to_string()).or_default();
         r.take_over_until = Some(Instant::now() + Duration::from_secs(10));
+        r.take_over_term_at = asked.then(|| Instant::now() + Duration::from_secs(5));
         r.held = false;
     }
 
@@ -367,8 +372,17 @@ impl Supervisor {
                 continue;
             }
             if let Some(until) = r.take_over_until {
-                if self.outside_pids(&id).is_empty() {
-                    self.running.get_mut(&id).unwrap().take_over_until = None;
+                let outside = self.outside_pids(&id);
+                if !outside.is_empty() && r.take_over_term_at.is_some_and(|t| now >= t) {
+                    self.running.get_mut(&id).unwrap().take_over_term_at = None;
+                    for pid in &outside {
+                        terminate(*pid);
+                    }
+                }
+                if outside.is_empty() {
+                    let r = self.running.get_mut(&id).unwrap();
+                    r.take_over_until = None;
+                    r.take_over_term_at = None;
                     self.set(&id, State::Stopped, "");
                     self.start(&id);
                 } else if now >= until {

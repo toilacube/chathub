@@ -204,7 +204,7 @@ struct Wire {
 impl Wire {
     fn new(mut pipe: PipeWriter) -> Wire {
         let (out, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("devtools-write".into())
             .spawn(move || {
                 for bytes in rx {
@@ -214,6 +214,9 @@ impl Wire {
                     }
                 }
             });
+        if let Err(e) = spawned {
+            eprintln!("[web] no writer thread, the browser gets no commands: {e}");
+        }
         Wire {
             out,
             next: Arc::new(std::sync::atomic::AtomicU64::new(0)),

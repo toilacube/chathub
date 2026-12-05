@@ -703,18 +703,6 @@ fn setup(s: &mut Hub, waker: Waker) {
         let handle = handle.clone();
         move |ev| handle.update(move |s: &mut Hub, _| s.on_web(ev))
     });
-    let quit_done = Box::new({
-        let handle = handle.clone();
-        let socket = start.socket.clone();
-        let done = s.comp_done.clone();
-        move || {
-            control::remove(&socket);
-            let (lock, cv) = &*done;
-            *lock.lock().unwrap() = true;
-            cv.notify_all();
-            handle.quit()
-        }
-    });
     let served = control::serve(&start.socket, {
         let handle = handle.clone();
         move |line| {
@@ -729,9 +717,22 @@ fn setup(s: &mut Hub, waker: Waker) {
                 .unwrap_or_else(|_| "error no answer".into())
         }
     });
-    if let Err(e) = served {
-        eprintln!("[chathub] no control socket: {e}");
-    }
+    let bound = served
+        .map_err(|e| eprintln!("[chathub] no control socket: {e}"))
+        .ok();
+    let quit_done = Box::new({
+        let handle = handle.clone();
+        let done = s.comp_done.clone();
+        move || {
+            if let Some(b) = bound {
+                b.remove();
+            }
+            let (lock, cv) = &*done;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+            handle.quit()
+        }
+    });
     let wiring = comp::Wiring {
         input: start.rx,
         waker,
@@ -855,11 +856,11 @@ fn on_quit(s: &mut Hub, _: &mut Tx) {
         s.quit_sent = true;
         s.send(Input::Quit);
     }
-    // The compositor gives the apps 4 s to quit, then 2 s more before SIGKILL (Supervisor's
-    // Drop): wait a little longer than both.
+    // The browser gets up to 3 s, the apps 4 s, then 2 s more before SIGKILL (Supervisor's
+    // Drop): wait a little longer than all of them.
     let (lock, cv) = &*s.comp_done;
     let done = lock.lock().unwrap();
-    let _ = cv.wait_timeout_while(done, Duration::from_secs(8), |d| !*d);
+    let _ = cv.wait_timeout_while(done, Duration::from_secs(10), |d| !*d);
 }
 
 fn reopen(_: &mut Hub, _: bool, _: &mut Tx) -> bool {

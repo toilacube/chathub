@@ -49,7 +49,7 @@ fn peer_uid(stream: &UnixStream) -> Option<u32> {
 pub fn serve(
     socket: &str,
     handle: impl Fn(String) -> String + Send + 'static,
-) -> std::io::Result<()> {
+) -> std::io::Result<Bound> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
     let p = path(socket);
     // A socket left by a Chathub that crashed: nothing listens on it any more. Anything else
@@ -62,6 +62,10 @@ pub fn serve(
     }
     let listener = UnixListener::bind(&p)?;
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))?;
+    let bound = Bound {
+        ino: std::fs::symlink_metadata(&p)?.ino(),
+        path: p,
+    };
     let me = uid();
     std::thread::Builder::new()
         .name("control".into())
@@ -79,12 +83,23 @@ pub fn serve(
                 let _ = (&stream).write_all(format!("{reply}\n").as_bytes());
             }
         })?;
-    Ok(())
+    Ok(bound)
 }
 
-/// Removes the socket (on quit).
-pub fn remove(socket: &str) {
-    let _ = std::fs::remove_file(path(socket));
+/// The socket this process bound. Only it is removed on quit: a second Chathub that could not
+/// bind must not take the first one's socket away when it exits.
+pub struct Bound {
+    path: PathBuf,
+    ino: u64,
+}
+
+impl Bound {
+    pub fn remove(self) {
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| m.ino() == self.ino) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// The client side: sends one command and returns the process exit code.
@@ -149,12 +164,15 @@ mod tests {
         // SAFETY: tests that read XDG_RUNTIME_DIR run in this module only.
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
         let socket = format!("chathub-test-{}", std::process::id());
-        serve(&socket, |line| match parse(&line) {
+        let bound = serve(&socket, |line| match parse(&line) {
             Ok(("state", app)) => format!("ok {app} running"),
             Ok(_) => "ok".into(),
             Err(e) => e,
         })
         .unwrap();
+        // A second Chathub on the same socket cannot bind, and leaves the first one's alone.
+        assert!(serve(&socket, |_| "ok".into()).is_err());
+        assert!(path(&socket).exists());
         assert_eq!(send(&socket, &["--state".into(), "zalo".into()]), 0);
         assert_eq!(send(&socket, &["--stop".into(), "zalo".into()]), 0);
         assert_eq!(send(&socket, &["--stop".into(), "skype".into()]), 1);
@@ -166,15 +184,15 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
-        remove(&socket);
+        bound.remove();
         assert!(!path(&socket).exists());
 
         // A stale socket (nothing listens) is replaced; a plain file is left alone.
         let stale = format!("{socket}-stale");
         drop(UnixListener::bind(path(&stale)).unwrap());
-        serve(&stale, |_| "ok".into()).unwrap();
+        let again = serve(&stale, |_| "ok".into()).unwrap();
         assert_eq!(send(&stale, &["--state".into(), "zalo".into()]), 0);
-        remove(&stale);
+        again.remove();
         let file = format!("{socket}-file");
         std::fs::write(path(&file), "not a socket").unwrap();
         assert!(serve(&file, |_| "ok".into()).is_err());
