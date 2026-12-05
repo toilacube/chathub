@@ -1,4 +1,4 @@
-QT += core gui quick quickcontrols2 testlib dbus webenginequick waylandcompositor
+QT += core gui quick quickcontrols2 testlib dbus webenginequick waylandcompositor waylandcompositor-private
 CONFIG += c++20 testcase link_pkgconfig wayland-scanner
 PKGCONFIG += wayland-server
 WAYLANDSERVERSOURCES += $$system(pkg-config --variable=pkgdatadir wayland-protocols)/unstable/text-input/text-input-unstable-v1.xml

@@ -15,18 +15,26 @@
 #include <QInputMethod>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
+#include <QWaylandClient>
+#include <QWaylandCompositorExtension>
 #include <QWaylandInputMethodControl>
 #include <QQuickWindow>
 #include <QSocketNotifier>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QWaylandKeyboard>
+#include <QWaylandOutput>
+#include <QtWaylandCompositor/private/qwaylandoutput_p.h>
 #include <QWaylandSeat>
 #include <QWaylandSurface>
 #include <QWaylandView>
 
 #include <algorithm>
 #include <cerrno>
+#include <climits>
+#include <functional>
+#include <iterator>
+#include <link.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -156,10 +164,51 @@ NativeHost::~NativeHost() {
         HubCompositor::host = nullptr;
 }
 
+namespace {
+// QWaylandOutputPrivate::windowPixelSize is private. An explicit template
+// instantiation may name a private member (the language exempts it from
+// access checks), and the friend hands the member pointer out.
+QSize QWaylandOutputPrivate::*windowPixelSizeMember();
+template <QSize QWaylandOutputPrivate::*Member>
+struct WindowPixelSize {
+    friend QSize QWaylandOutputPrivate::*windowPixelSizeMember() { return Member; }
+};
+template struct WindowPixelSize<&QWaylandOutputPrivate::windowPixelSize>;
+}  // namespace
+
+void NativeHost::followWindowSize() {
+    // The output's mode is the window's size at the apps' scale, so the apps
+    // see a screen as big as the window (mode / scale). Qt's sizeFollowsWindow
+    // uses the window's own devicePixelRatio, smaller than the apps' scale on
+    // a monitor with a smaller scale: the apps saw a screen half the window,
+    // and kept their menus in its top-left quarter.
+    QWaylandOutput *output = m_compositor ? m_compositor->defaultOutput() : nullptr;
+    if (!output || !m_window || output->window() != m_window || !output->sizeFollowsWindow())
+        return;
+    // Qt's own handlers would put the window's pixel size back.
+    for (const char *signal : {SIGNAL(widthChanged(int)), SIGNAL(heightChanged(int)), SIGNAL(screenChanged(QScreen *))})
+        QObject::disconnect(m_window, signal, output, nullptr);
+    auto sync = [this, output] {
+        const QSize pixels = m_window->size() * std::max(1, output->scaleFactor());
+        QWaylandOutputPrivate *d = QWaylandOutputPrivate::get(output);
+        QSize &current = d->*windowPixelSizeMember();
+        if (pixels.isEmpty() || pixels == current)
+            return;
+        current = pixels;
+        d->handleWindowPixelSizeChanged();  // sends the mode to the apps
+    };
+    connect(m_window, &QWindow::widthChanged, output, sync);
+    connect(m_window, &QWindow::heightChanged, output, sync);
+    connect(output, &QWaylandOutput::scaleFactorChanged, output, sync);
+    sync();
+}
+
 void NativeHost::attach(QObject *compositor, QObject *window) {
     m_compositor = qobject_cast<QWaylandCompositor *>(compositor);
     m_window = qobject_cast<QQuickWindow *>(window);
     TextInputV1::install(m_compositor);
+    // Queued: after Qt has set up the output and its own size handling.
+    QMetaObject::invokeMethod(this, &NativeHost::followWindowSize, Qt::QueuedConnection);
 
     for (const App &app : std::as_const(m_apps)) {
         const int row = m_services->indexOf(app.id);
@@ -991,7 +1040,88 @@ void hubSetSelection(wl_client *client, wl_resource *device, wl_resource *source
     qtDataDevice->set_selection(client, device, source, serial);
 }
 
+// ---- zwp_text_input_v3.commit ----
+//
+// Chromium (Slack) sends its next text-input state (the text around the
+// cursor) only once the compositor has answered its last commit with done.
+// Qt counts the commits but answers none, so Chromium's idea of the text
+// stayed one step behind, and it dropped the input method's "delete the
+// letter before the cursor" as out of range: Unikey's "ee" gave "eê", not
+// "ê". Each commit now gets its done (with the preedit again: done would
+// clear it otherwise).
+
+using Request = void (*)();
+const Request *qtTextInputV3 = nullptr;  // Qt's table of request handlers
+Request hubTextInputV3[32];
+constexpr size_t textInputV3Commit = 7;  // (destroy, enable, disable, ..., commit)
+bool textInputV3Wrapped = false;
+
+constexpr uint32_t textInputV3PreeditEvent = 2;
+constexpr uint32_t textInputV3DoneEvent = 5;
+
+// The preedit Qt last sent (it re-sends one only when it changes), and to whom.
+QString textInputV3Preedit;
+wl_client *textInputV3PreeditClient = nullptr;
+
+struct TextInputV3Commits {
+    wl_listener gone;
+    uint32_t count = 0;  // as Qt counts them: done's serial
+};
+QHash<wl_resource *, TextInputV3Commits *> textInputV3Commits;
+
+void hubTextInputV3Commit(wl_client *client, wl_resource *resource) {
+    reinterpret_cast<void (*)(wl_client *, wl_resource *)>(qtTextInputV3[textInputV3Commit])(client, resource);
+    TextInputV3Commits *c = textInputV3Commits.value(resource);
+    if (!c) {
+        c = new TextInputV3Commits;
+        c->gone.notify = [](wl_listener *, void *data) {
+            delete textInputV3Commits.take(static_cast<wl_resource *>(data));
+        };
+        wl_resource_add_destroy_listener(resource, &c->gone);
+        textInputV3Commits.insert(resource, c);
+    }
+    c->count = c->count < UINT_MAX ? c->count + 1 : 0;
+    if (client == textInputV3PreeditClient && !textInputV3Preedit.isEmpty()) {
+        const QByteArray text = textInputV3Preedit.toUtf8();
+        wl_resource_post_event(resource, textInputV3PreeditEvent, text.constData(), int(text.size()), int(text.size()));
+    }
+    wl_resource_post_event(resource, textInputV3DoneEvent, c->count);
+}
+
+// The first zwp_text_input_v3 resource: copy Qt's table, its size from the
+// symbol (the protocol's newer versions add requests after commit).
+void wrapTextInputV3(const void *implementation) {
+    qtTextInputV3 = static_cast<const Request *>(implementation);
+    Dl_info info;
+    void *entry = nullptr;
+    size_t count = 0;
+    if (dladdr1(implementation, &info, &entry, RTLD_DL_SYMENT) && entry)
+        count = static_cast<const ElfW(Sym) *>(entry)->st_size / sizeof(Request);
+    if (count <= textInputV3Commit || count > std::size(hubTextInputV3)) {
+        qWarning("Chathub: text-input v3 left as Qt has it (%zu requests)", count);
+        return;
+    }
+    std::copy_n(qtTextInputV3, count, hubTextInputV3);
+    hubTextInputV3[textInputV3Commit] = reinterpret_cast<Request>(hubTextInputV3Commit);
+    textInputV3Wrapped = true;
+}
+
+// Qt's own implementation table, as handed to libwayland, and the copy used instead.
+const void *replacement(const void *implementation) {
+    if (qtDataDevice && implementation == qtDataDevice)
+        return &hubDataDevice;
+    if (textInputV3Wrapped && implementation == qtTextInputV3)
+        return hubTextInputV3;
+    return implementation;
+}
+
 }  // namespace
+
+void HubSurfaceItem::rememberPreedit(const QInputMethodEvent *e) {
+    QWaylandSurface *s = surface();
+    textInputV3Preedit = e->preeditString();
+    textInputV3PreeditClient = s && s->client() ? s->client()->client() : nullptr;
+}
 
 extern "C" void wl_resource_set_implementation(wl_resource *resource, const void *implementation, void *data,
                                                wl_resource_destroy_func_t destroy) {
@@ -1002,17 +1132,15 @@ extern "C" void wl_resource_set_implementation(wl_resource *resource, const void
         hubDataDevice = *qtDataDevice;
         hubDataDevice.set_selection = hubSetSelection;
     }
-    if (qtDataDevice && implementation == qtDataDevice)
-        implementation = &hubDataDevice;
-    real(resource, implementation, data, destroy);
+    if (implementation && !qtTextInputV3 && !qstrcmp(wl_resource_get_class(resource), "zwp_text_input_v3"))
+        wrapTextInputV3(implementation);
+    real(resource, replacement(implementation), data, destroy);
 }
 
 extern "C" int wl_resource_instance_of(wl_resource *resource, const wl_interface *interface, const void *implementation) {
     using InstanceOf = int (*)(wl_resource *, const wl_interface *, const void *);
     static const auto real = reinterpret_cast<InstanceOf>(dlsym(RTLD_NEXT, "wl_resource_instance_of"));
-    if (qtDataDevice && implementation == qtDataDevice)
-        implementation = &hubDataDevice;
-    return real(resource, interface, implementation);
+    return real(resource, interface, replacement(implementation));
 }
 
 void HubCompositor::retainedSelectionReceived(QMimeData *mime) {
@@ -1083,6 +1211,51 @@ HubSurfaceItem::HubSurfaceItem() {
     connect(this, &QWaylandQuickItem::surfaceChanged, this, [this] { textInputChanged(surface()); });
 }
 
+// ---- text-input v3 (Slack) ----
+
+void NativeHost::watchTextInputV3() {
+    if (m_textInputV3 || !m_compositor || !m_compositor->defaultSeat())
+        return;
+    // (The class is not exported by QtWaylandCompositor: found by name,
+    // connected by signature.)
+    for (QWaylandCompositorExtension *e : m_compositor->defaultSeat()->extensions()) {
+        if (!e || qstrcmp(e->metaObject()->className(), "QWaylandTextInputV3") != 0)
+            continue;
+        m_textInputV3 = e;
+        connect(e, SIGNAL(surfaceEnabled(QWaylandSurface *)), this, SLOT(textInputV3Enabled(QWaylandSurface *)));
+        connect(e, SIGNAL(surfaceDisabled(QWaylandSurface *)), this, SLOT(textInputV3Disabled(QWaylandSurface *)));
+        connect(e, SIGNAL(updateInputMethod(Qt::InputMethodQueries)), this, SLOT(textInputV3Update(Qt::InputMethodQueries)));
+        return;
+    }
+}
+
+void NativeHost::textInputV3Enabled(QWaylandSurface *surface) {
+    // ("enabled" is a property; its setter is not exported.) Setting it makes
+    // the surface's item accept the input method.
+    if (surface && surface->inputMethodControl())
+        surface->inputMethodControl()->setProperty("enabled", true);
+}
+
+void NativeHost::textInputV3Disabled(QWaylandSurface *surface) {
+    if (surface && surface->inputMethodControl())
+        surface->inputMethodControl()->setProperty("enabled", false);
+}
+
+void NativeHost::textInputV3Update(Qt::InputMethodQueries queries) {
+    // The app's text, cursor or field moved: the input method asks again.
+    QGuiApplication::inputMethod()->update(queries);
+}
+
+void HubSurfaceItem::takeFocus(QWaylandSeat *device) {
+    // Before Qt sends the app text-input enter, which it answers with enable.
+    if (HubCompositor::host)
+        HubCompositor::host->watchTextInputV3();
+    // (Qt drops the preedit when the focus moves.)
+    const QInputMethodEvent none;
+    rememberPreedit(&none);
+    QWaylandQuickShellSurfaceItem::takeFocus(device);
+}
+
 // ---- input method for text-input v1 apps (see textinputv1.h) ----
 
 void HubSurfaceItem::textInputChanged(QWaylandSurface *s) {
@@ -1123,20 +1296,41 @@ void HubSurfaceItem::keyReleaseEvent(QKeyEvent *e) {
 void HubSurfaceItem::inputMethodEvent(QInputMethodEvent *e) {
     if (TextInputV1::apply(surface(), e))
         return e->accept();
+    rememberPreedit(e);
     QWaylandQuickShellSurfaceItem::inputMethodEvent(e);
 }
 
 QVariant HubSurfaceItem::inputMethodQuery(Qt::InputMethodQuery q) const {
     QWaylandSurface *s = surface();
+    const QSize size = s ? s->destinationSize() : QSize();
+    const qreal sx = size.width() > 0 ? width() / size.width() : 1;
+    const qreal sy = size.height() > 0 ? height() / size.height() : 1;
     if (s && TextInputV1::activeOn(s)) {
-        const QSize size = s->destinationSize();
-        const qreal sx = size.width() > 0 ? width() / size.width() : 1;
-        const qreal sy = size.height() > 0 ? height() / size.height() : 1;
         const QVariant v = TextInputV1::query(s, q, sx, sy);
         if (v.isValid())
             return v;
     }
-    return QWaylandQuickShellSurfaceItem::inputMethodQuery(q);
+    // Qt's text-input v2/v3 give the app's caret in surface units, which
+    // are not the item's when the apps' scale is not the window's (Chathub
+    // on a monitor with a smaller scale): the IME's popup would open at a
+    // fraction of the caret's position.
+    QVariant v = QWaylandQuickShellSurfaceItem::inputMethodQuery(q);
+    if ((q == Qt::ImCursorRectangle || q == Qt::ImAnchorRectangle) && v.isValid()) {
+        const QRectF r = v.toRectF();
+        v = QRectF(r.x() * sx, r.y() * sy, r.width() * sx, r.height() * sy);
+    }
+    return v;
+}
+
+void HubSurfaceItem::rescale() {
+    // (updateSize is a private slot of QWaylandQuickItem.)
+    std::function<void(QQuickItem *)> resize = [&](QQuickItem *item) {
+        if (qobject_cast<QWaylandQuickItem *>(item))
+            QMetaObject::invokeMethod(item, "updateSize");
+        for (QQuickItem *child : item->childItems())
+            resize(child);
+    };
+    resize(this);
 }
 
 QPointF HubSurfaceItem::toSurface(const QPointF &p) const {

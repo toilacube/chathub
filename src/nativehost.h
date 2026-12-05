@@ -88,6 +88,8 @@ signals:
     void stateChanged(const QString &id);
 
 private:
+    void followWindowSize();
+
     struct Running {
         QPointer<QProcess> process;
         QString state = "stopped";
@@ -144,7 +146,19 @@ public:
     void appClipboardGone();
     bool appSetsSelection(struct wl_client *client, struct wl_resource *source);
 
+    // Text-input v3 (Slack). Qt makes the seat's v3 object when the first app
+    // asks for one, and a surface made before that never hears it enable the
+    // input method: no Vietnamese in Slack. Once that object exists, this
+    // passes its news to every surface (before an app window takes focus).
+    void watchTextInputV3();
+
+private slots:
+    void textInputV3Enabled(QWaylandSurface *surface);
+    void textInputV3Disabled(QWaylandSurface *surface);
+    void textInputV3Update(Qt::InputMethodQueries queries);
+
 private:
+    QPointer<QObject> m_textInputV3;
     bool m_quitting = false;
 };
 
@@ -186,9 +200,14 @@ protected:
 
 public:
     QVariant inputMethodQuery(Qt::InputMethodQuery q) const override;
+    // The window's scale changed: size this item and its subsurfaces again
+    // now. Qt does that only when the app draws a new frame.
+    Q_INVOKABLE void rescale();
+    void takeFocus(QWaylandSeat *device = nullptr) override;
 
 private:
     void textInputChanged(QWaylandSurface *s);
+    void rememberPreedit(const QInputMethodEvent *e);  // for text-input v3
     QPointF toSurface(const QPointF &p) const;
     bool live() const;
     void moveTo(const QPointF &itemPos, const QPointF &scenePos);

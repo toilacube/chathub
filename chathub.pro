@@ -2,6 +2,8 @@ QT += core gui qml quick quickcontrols2 dbus webenginequick webenginecore waylan
 # The debug socket's key command sends keys the way the desktop does
 # (QWindowSystemInterface), through the input method.
 QT += gui-private
+# The apps' output follows the window at their scale (QWaylandOutputPrivate).
+QT += waylandcompositor-private
 
 CONFIG += c++20 release link_pkgconfig wayland-scanner
 PKGCONFIG += wayland-server

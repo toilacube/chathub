@@ -99,6 +99,10 @@ Item {
         Item {
             id: appLayer
             readonly property real k: root.windowScale / root.outputScale
+            onKChanged: {
+                for (const w of root.windows)
+                    w.rescale()
+            }
             width: area.width / k
             height: area.height / k
             // A new scale changes this size, not the pane's. Once both sides
@@ -107,6 +111,11 @@ Item {
             onHeightChanged: Qt.callLater(root.configure)
             scale: k
             transformOrigin: Item.TopLeft
+            // The size a main window is given, in the app's own units: the
+            // pane's (the layer's size is in buffer pixels / window scale).
+            function appSize() {
+                return Qt.size(Math.round(area.width), Math.round(area.height))
+            }
         }
     }
 
@@ -162,7 +171,7 @@ Item {
         const item = windowComponent.createObject(appLayer, { shellSurface: xdgSurface, toplevel: toplevel, dialog: dialog })
         windows = windows.concat([item])
         if (!dialog) {
-            toplevel.sendMaximized(Qt.size(appLayer.width, appLayer.height))
+            toplevel.sendMaximized(appLayer.appSize())
             // An app asking to be (un)maximized gets the whole output from
             // Qt; give it the pane again.
             const again = () => Qt.callLater(root.configure)
@@ -181,7 +190,7 @@ Item {
     function configure() {
         for (const w of windows)
             if (!w.dialog && w.toplevel)
-                w.toplevel.sendMaximized(Qt.size(appLayer.width, appLayer.height))
+                w.toplevel.sendMaximized(appLayer.appSize())
     }
 
     // While the app has no window: starting, not installed, open elsewhere...

@@ -81,7 +81,7 @@ HubCompositor {
         sizeFollowsWindow: true
         // An integer scale (Qt's compositor has no fractional scaling): on a
         // 1.25x monitor the apps draw at 2x and the scene scales them down.
-        scaleFactor: Math.ceil(win.hostScale)
+        scaleFactor: win.appScale
 
     window: ApplicationWindow {
     id: win
@@ -111,6 +111,23 @@ HubCompositor {
         console.warn("Chathub: window scale %1 -> %2 on %3".arg(hostScale).arg(devicePixelRatio).arg(screen ? screen.name : "?"))
         hostScale = devicePixelRatio
     }
+    // The scale the apps draw at: the largest of all monitors', not the
+    // window's, so moving Chathub between monitors does not change it.
+    // Telegram does not follow a change of its output's scale: after a move
+    // from a 2x to a 1x monitor it drew for 1x but still said 2x, at half
+    // size. On a monitor with a smaller scale the scene scales the apps down.
+    // It only ever goes up: unplugging that monitor, or lowering its scale,
+    // would be the same step down for Telegram.
+    readonly property int screensScale: {
+        let s = Math.ceil(hostScale)
+        for (const screen of Qt.application.screens)
+            s = Math.max(s, Math.ceil(screen.devicePixelRatio))
+        return s
+    }
+    property int appScale: 1
+    function raiseAppScale() { appScale = Math.max(appScale, screensScale) }
+    onScreensScaleChanged: raiseAppScale()
+    Component.onCompleted: raiseAppScale()
     onScreenChanged: checkScale()
     onDevicePixelRatioChanged: checkScale()
     Timer {
