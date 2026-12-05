@@ -27,9 +27,43 @@
 #include "translator.h"
 #include "zalotools.h"
 
+#include <QSocketNotifier>
+
+#include <csignal>
 #include <cstdio>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace {
+
+int signalPipe[2] = {-1, -1};
+
+void onTerminate(int) {
+    const char c = 1;
+    [[maybe_unused]] auto n = ::write(signalPipe[1], &c, 1);
+}
+
+// SIGTERM (logout, kill) and SIGINT quit like Ctrl+Q: the apps are asked to
+// close and the clipboard watcher stops, instead of being left behind.
+void quitOnSignals(QObject *window) {
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, signalPipe) != 0)
+        return;
+    auto *notifier = new QSocketNotifier(signalPipe[0], QSocketNotifier::Read, qApp);
+    QObject::connect(notifier, &QSocketNotifier::activated, qApp, [window] {
+        char c;
+        [[maybe_unused]] auto n = ::read(signalPipe[0], &c, 1);
+        // Or closing the window would only hide it, and the quit is dropped.
+        if (window)
+            window->setProperty("quitting", true);
+        QCoreApplication::quit();
+    });
+    struct sigaction sa {};
+    sa.sa_handler = onTerminate;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    ::sigaction(SIGTERM, &sa, nullptr);
+    ::sigaction(SIGINT, &sa, nullptr);
+}
 
 // chathub-$USER, or the test's CHATHUB_WAYLAND_SOCKET, so a sandbox does not
 // hand over to the Chathub in use.
@@ -148,6 +182,8 @@ int main(int argc, char *argv[]) {
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+    // The root is the compositor; the window is inside it.
+    quitOnSignals(engine.rootObjects().constFirst()->findChild<QQuickWindow *>("chathubWindow"));
 
     std::unique_ptr<DebugSocket> debugSocket;
     if (const QString path = qEnvironmentVariable("CHATHUB_DEBUG_SOCKET"); !path.isEmpty()) {
