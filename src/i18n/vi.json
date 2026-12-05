@@ -1,7 +1,8 @@
 {
   "%1 (Ctrl+%2)": "%1 (Ctrl+%2)",
-  "%1 is already open outside Chathub. Quit it there, then start it here.": "%1 đang mở bên ngoài Chathub. Thoát nó ở ngoài rồi bật lại ở đây.",
+  "%1 did not close. Quit it outside Chathub, then try again.": "%1 không chịu đóng. Anh thoát nó ở ngoài Chathub rồi thử lại.",
   "%1 is not running.": "%1 chưa chạy.",
+  "%1 is open outside Chathub.": "%1 đang mở bên ngoài Chathub.",
   "%1 is running without a window.": "%1 đang chạy nhưng không có cửa sổ.",
   "%1 stopped working several times in a row.": "%1 bị lỗi nhiều lần liên tiếp.",
   "A sleeping service frees its memory after %1 minutes out of sight and gets no messages until you open it again, so leave it off for chats you need notifications from. Turning a service off unloads it entirely; you stay signed in.": "Service ngủ đông sẽ giải phóng bộ nhớ sau %1 phút không mở và không nhận tin cho tới khi anh mở lại, nên đừng bật cho các chat cần thông báo. Tắt hẳn một service sẽ gỡ nó khỏi bộ nhớ; đăng nhập vẫn được giữ.",
@@ -11,6 +12,7 @@
   "Close": "Đóng",
   "Close split view": "Đóng chia đôi màn hình",
   "Close split view (Ctrl+\\)": "Đóng chia đôi màn hình (Ctrl+\\)",
+  "Closing %1 outside Chathub…": "Đang đóng %1 ở ngoài Chathub…",
   "Could not start %1: %2": "Không chạy được %1: %2",
   "Dark mode (Ctrl+Shift+L)": "Chế độ tối (Ctrl+Shift+L)",
   "Do not disturb": "Không làm phiền",
@@ -23,6 +25,7 @@
   "It keeps quitting (exit %1).": "App cứ bị thoát liên tục (mã %1).",
   "It may be in the tray. Open its window to see it here.": "Có thể nó đang nằm ở khay hệ thống. Mở cửa sổ của nó để hiện ở đây.",
   "It quit (exit %1); starting it again.": "App bị thoát (mã %1), đang bật lại.",
+  "It runs once at a time: opening it here closes it there. It also moves here by itself when you quit it there.": "App chỉ chạy được một bản: mở ở đây sẽ đóng bản bên ngoài. Anh thoát nó ở ngoài thì nó cũng tự chuyển vào đây.",
   "Keyboard shortcuts": "Phím tắt",
   "Light mode (Ctrl+Shift+L)": "Chế độ sáng (Ctrl+Shift+L)",
   "Light or dark": "Sáng / tối",
@@ -32,6 +35,7 @@
   "Open": "Mở",
   "Open a service": "Mở một service",
   "Open beside (Ctrl+click)": "Mở bên cạnh (Ctrl+click)",
+  "Open in Chathub": "Mở trong Chathub",
   "Open window": "Mở cửa sổ",
   "Quit": "Thoát",
   "Reload": "Tải lại",
@@ -55,6 +59,6 @@
   "Try again": "Thử lại",
   "Turn off %1": "Tắt %1",
   "Zalo for Linux is not installed (zalo-linux: bin/install-user).": "Chưa cài Zalo for Linux (zalo-linux: bin/install-user).",
-  "Zalo is running in the background for zalo-cli. Stop it first (zalo-cli stop), then start it here.": "Zalo đang chạy ngầm cho zalo-cli. Dừng nó trước (zalo-cli stop) rồi bật lại ở đây.",
+  "Zalo is running in the background for zalo-cli.": "Zalo đang chạy ngầm cho zalo-cli.",
   "Zoom in / out / reset": "Phóng to / thu nhỏ / mặc định"
 }

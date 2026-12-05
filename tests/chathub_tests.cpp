@@ -345,6 +345,45 @@ private slots:
         QCOMPARE(NativeHost::socketNameFor(env), QString("chathub-user"));
     }
 
+    void handsOverFromACopyOutside()
+    {
+        // A "Slack" (a copy of sleep) runs outside Chathub. Chathub does not
+        // start a second one, and taking over closes the outside copy and
+        // starts Chathub's own.
+        QTemporaryDir home;
+        QDir(home.path()).mkpath(".local/share/slack-desktop");
+        const QString slack = home.path() + "/.local/share/slack-desktop/slack";
+        QVERIFY(QFile::copy(QStandardPaths::findExecutable("sleep"), slack));
+        // NativeHost reads the real environment: point it at the fake home
+        // only, and make sure it does, before anything gets killed.
+        const QByteArray oldHome = qgetenv("HOME");
+        const QByteArray oldData = qgetenv("XDG_DATA_HOME");
+        qputenv("HOME", home.path().toUtf8());
+        qputenv("XDG_DATA_HOME", (home.path() + "/.local/share").toUtf8());
+        for (const auto &app : NativeHost::apps(QProcessEnvironment::systemEnvironment()))
+            if (app.id == "slack")
+                QCOMPARE(app.program, slack);
+        QProcess outside;
+        outside.start(slack, {"60"});
+        QVERIFY(outside.waitForStarted());
+
+        ServiceModel model(home.filePath("settings.ini"));
+        NativeHost host(&model);
+        qputenv("HOME", oldHome);
+        oldData.isNull() ? qunsetenv("XDG_DATA_HOME") : qputenv("XDG_DATA_HOME", oldData);
+        host.start("slack");
+        QCOMPARE(host.state("slack"), QString("elsewhere"));
+        QCOMPARE(host.message("slack"), QString("Slack is open outside Chathub."));
+
+        host.takeOver("slack");
+        QVERIFY(outside.waitForFinished(5000));  // SIGTERM
+        QCOMPARE(outside.exitStatus(), QProcess::CrashExit);
+        // Then Chathub starts its own (sleep rejects Slack's flags and quits).
+        QTRY_VERIFY_WITH_TIMEOUT(host.state("slack") != "elsewhere" && host.state("slack") != "stopped"
+                                 && host.message("slack") != "Closing Slack outside Chathub…", 5000);
+        host.stopAll();
+    }
+
     void keepsServiceLinksInside()
     {
         QTemporaryDir dir;

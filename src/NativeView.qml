@@ -163,7 +163,7 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
             font.pixelSize: 16
-            text: root.appState === "starting" ? qsTr("Starting %1…").arg(root.model.name)
+            text: root.appState === "starting" ? (root.appMessage || qsTr("Starting %1…").arg(root.model.name))
                 : root.appState === "running" ? qsTr("%1 is running without a window.").arg(root.model.name)
                 : root.appState === "stopped" ? qsTr("%1 is not running.").arg(root.model.name)
                 : root.appMessage
@@ -173,15 +173,25 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
             opacity: 0.6
-            visible: root.appState === "running"
-            text: qsTr("It may be in the tray. Open its window to see it here.")
+            visible: root.appState === "running" || root.appState === "elsewhere"
+            text: root.appState === "running" ? qsTr("It may be in the tray. Open its window to see it here.")
+                : qsTr("It runs once at a time: opening it here closes it there. It also moves here by itself when you quit it there.")
         }
         Button {
             Layout.alignment: Qt.AlignHCenter
             visible: root.appState !== "missing" && root.appState !== "starting"
             highlighted: true
-            text: root.appState === "running" ? qsTr("Open window") : qsTr("Start %1").arg(root.model.name)
-            onClicked: root.appState === "running" ? nativeHost.reopen(root.serviceId) : nativeHost.restart(root.serviceId)
+            text: root.appState === "running" ? qsTr("Open window")
+                : root.appState === "elsewhere" ? qsTr("Open in Chathub")
+                : qsTr("Start %1").arg(root.model.name)
+            onClicked: {
+                if (root.appState === "running")
+                    nativeHost.reopen(root.serviceId)
+                else if (root.appState === "elsewhere")
+                    nativeHost.takeOver(root.serviceId)
+                else
+                    nativeHost.restart(root.serviceId)
+            }
         }
     }
 }

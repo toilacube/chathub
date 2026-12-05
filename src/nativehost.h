@@ -7,6 +7,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QWaylandQuickCompositor>
 #include <QWaylandQuickShellSurfaceItem>
 
@@ -30,6 +31,12 @@ public:
         QHash<QString, QString> env;  // added; an empty value removes the variable
         QString icon;                 // a file, for the sidebar
         QString missing;              // why it cannot start, when it cannot
+        // Finds the app's main process when it runs outside Chathub: its
+        // executable's path, resolved. Empty: never looked for.
+        QRegularExpression exe;
+        // Arguments that ask a running copy to quit (Telegram's -quit); others
+        // get SIGTERM.
+        QStringList quitArgs;
     };
 
     // What runs for each native service. $CHATHUB_PROFILE_DIR, when set, gives
@@ -60,6 +67,9 @@ public:
     // Runs the app once more: Telegram and Slack then show the window of the
     // copy already running (after it was closed to the tray).
     Q_INVOKABLE void reopen(const QString &id);
+    // The app runs outside Chathub ("elsewhere"): close that copy, then start
+    // the app here.
+    Q_INVOKABLE void takeOver(const QString &id);
     // Keyboard focus for the apps only while Chathub's window is active, or
     // fcitx5 would type into an app behind another window.
     Q_INVOKABLE void clearKeyboardFocus();
@@ -88,6 +98,11 @@ private:
     void pullHostClipboard();
     QString wrapperDir();
     QProcessEnvironment environmentFor(const App &app);
+    // Main processes of the app that are not Chathub's own.
+    QList<qint64> outsidePids(const QString &id) const;
+    void markElsewhere(const QString &id, const QList<qint64> &pids);
+    void waitUntilGone(const QString &id, int triesLeft);
+    QString nameOf(const QString &id) const;
 
     ServiceModel *m_services;
     QString m_socketName;

@@ -14,6 +14,9 @@
 #include <QWaylandSurface>
 #include <QWaylandView>
 
+#include <algorithm>
+#include <signal.h>
+
 NativeHost *HubCompositor::host = nullptr;
 
 namespace {
@@ -43,10 +46,19 @@ QVector<NativeHost::App> NativeHost::apps(const QProcessEnvironment &env) {
         return out;
     };
     const QString icons = "icons/hicolor/512x512/apps/";
+    // A copy running outside Chathub is found by its executable (an updated
+    // binary shows as "path (deleted)").
+    auto exactly = [](const QString &program) {
+        const QString real = QFileInfo(program).canonicalFilePath();
+        return real.isEmpty() ? QRegularExpression()
+                              : QRegularExpression("^" + QRegularExpression::escape(real) + R"((?: \(deleted\))?$)");
+    };
     QVector<App> out;
 
     // Telegram Desktop, the official build from telegram.org (it updates itself).
-    App telegram{"telegram", firstExisting(inData({"telegram/Telegram/Telegram"}) << "/usr/bin/telegram-desktop"), {}, {}, {}, {}};
+    App telegram;
+    telegram.id = "telegram";
+    telegram.program = firstExisting(inData({"telegram/Telegram/Telegram"}) << "/usr/bin/telegram-desktop");
     telegram.env.insert("QT_QPA_PLATFORM", "wayland");
     if (!profiles.isEmpty())
         telegram.args << "-workdir" << profiles + "/telegram";
@@ -55,20 +67,27 @@ QVector<NativeHost::App> NativeHost::apps(const QProcessEnvironment &env) {
                                   << "/usr/share/icons/hicolor/256x256/apps/telegram.png");
     if (telegram.program.isEmpty())
         telegram.missing = QCoreApplication::translate("NativeHost", "Telegram Desktop is not installed. Get it from telegram.org into ~/.local/share/telegram, or install telegram-desktop.");
+    telegram.exe = exactly(telegram.program);
+    telegram.quitArgs = {"-quit"};
     out << telegram;
 
     // Slack's official app (slack.com's .deb unpacked into ~/.local/share/slack-desktop).
-    App slack{"slack", firstExisting(inData({"slack-desktop/slack"}) << "/usr/lib/slack/slack"), {}, {}, {}, {}};
+    App slack;
+    slack.id = "slack";
+    slack.program = firstExisting(inData({"slack-desktop/slack"}) << "/usr/lib/slack/slack");
     slack.args << "--ozone-platform=wayland" << "--enable-wayland-ime" << "--wayland-text-input-version=3";
     if (!profiles.isEmpty())
         slack.args << "--user-data-dir=" + profiles + "/slack";
     slack.icon = firstExisting(inData({icons + "slack.png"}) << "/usr/share/pixmaps/slack.png");
     if (slack.program.isEmpty())
         slack.missing = QCoreApplication::translate("NativeHost", "The Slack app is not installed. Unpack slack.com's .deb into ~/.local/share/slack-desktop, or install slack-desktop.");
+    slack.exe = exactly(slack.program);
     out << slack;
 
     // Zalo for Linux (~/Work/zalo-linux), through its launcher.
-    App zalo{"zalo", firstExisting({home + "/.local/bin/zalo", "/usr/bin/zalo"}), {}, {}, {}, {}};
+    App zalo;
+    zalo.id = "zalo";
+    zalo.program = firstExisting({home + "/.local/bin/zalo", "/usr/bin/zalo"});
     if (!profiles.isEmpty()) {
         zalo.env.insert("XDG_CONFIG_HOME", profiles + "/zalo");  // Zalo keeps its data in $XDG_CONFIG_HOME/ZaloData
         zalo.env.insert("ZALO_API_SOCKET", profiles + "/zalo/api.sock");  // not zalo-cli's
@@ -76,10 +95,16 @@ QVector<NativeHost::App> NativeHost::apps(const QProcessEnvironment &env) {
     zalo.icon = firstExisting(inData({icons + "zalo-linux.png"}) << "/usr/share/icons/hicolor/512x512/apps/zalo-linux.png");
     if (zalo.program.isEmpty())
         zalo.missing = QCoreApplication::translate("NativeHost", "Zalo for Linux is not installed (zalo-linux: bin/install-user).");
+    // The launcher execs zalo-linux's Electron.
+    zalo.exe = QRegularExpression(R"(/zalo-linux/(?:.*/)?electron(?: \(deleted\))?$)");
     out << zalo;
 
-    // For tests and experiments: CHATHUB_APP_<ID>="program arg..." replaces an app.
     for (App &app : out) {
+        // With their own profiles (bin/sandbox) the apps run beside the
+        // desktop's copies, so those are not in the way.
+        if (!profiles.isEmpty())
+            app.exe = QRegularExpression();
+        // For tests and experiments: CHATHUB_APP_<ID>="program arg..." replaces an app.
         const QString override = env.value("CHATHUB_APP_" + app.id.toUpper());
         if (override.isEmpty())
             continue;
@@ -87,6 +112,8 @@ QVector<NativeHost::App> NativeHost::apps(const QProcessEnvironment &env) {
         app.program = parts.takeFirst();
         app.args = parts;
         app.missing.clear();
+        app.exe = QRegularExpression();
+        app.quitArgs.clear();
     }
     return out;
 }
@@ -135,6 +162,111 @@ void NativeHost::attach(QObject *compositor, QObject *window) {
     connect(m_services, &QAbstractItemModel::dataChanged, this, [this] { syncWithModel(); });
     connect(qApp, &QCoreApplication::aboutToQuit, this, &NativeHost::stopAll);
     syncWithModel();
+
+    // An app that was open outside Chathub starts here once that copy quits.
+    auto *watch = new QTimer(this);
+    watch->setInterval(3000);
+    connect(watch, &QTimer::timeout, this, [this] {
+        for (const App &app : std::as_const(m_apps))
+            if (state(app.id) == "elsewhere" && !app.exe.pattern().isEmpty() && outsidePids(app.id).isEmpty()) {
+                setState(app.id, "stopped");
+                syncWithModel();
+            }
+    });
+    watch->start();
+}
+
+QString NativeHost::nameOf(const QString &id) const {
+    return m_services->index(m_services->indexOf(id)).data(ServiceModel::NameRole).toString();
+}
+
+QList<qint64> NativeHost::outsidePids(const QString &id) const {
+    QList<qint64> out;
+    const QRegularExpression exe = m_apps.value(id).exe;
+    if (exe.pattern().isEmpty())
+        return out;
+    const QStringList entries = QDir("/proc").entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &name : entries) {
+        bool number = false;
+        const qint64 pid = name.toLongLong(&number);
+        if (!number)
+            continue;
+        const QString path = QFileInfo(QString("/proc/%1/exe").arg(pid)).symLinkTarget();
+        if (path.isEmpty() || !exe.match(path).hasMatch())
+            continue;
+        // Chromium's helpers (renderer, GPU...) carry --type=; the main
+        // process does not.
+        QFile cmdline(QString("/proc/%1/cmdline").arg(pid));
+        if (!cmdline.open(QIODevice::ReadOnly) || cmdline.readAll().contains("--type="))
+            continue;
+        if (serviceForClient(pid) == id)
+            continue;  // Chathub's own copy
+        out << pid;
+    }
+    return out;
+}
+
+namespace {
+
+// zalo-cli's background Zalo (no window) runs with ZALO_SERVER=1.
+bool isZaloServer(qint64 pid) {
+    QFile environ(QString("/proc/%1/environ").arg(pid));
+    return environ.open(QIODevice::ReadOnly) && environ.readAll().split('\0').contains("ZALO_SERVER=1");
+}
+
+}  // namespace
+
+void NativeHost::markElsewhere(const QString &id, const QList<qint64> &pids) {
+    if (std::any_of(pids.cbegin(), pids.cend(), isZaloServer))
+        setState(id, "elsewhere", tr("Zalo is running in the background for zalo-cli."));
+    else
+        setState(id, "elsewhere", tr("%1 is open outside Chathub.").arg(nameOf(id)));
+}
+
+void NativeHost::takeOver(const QString &id) {
+    if (!m_apps.contains(id) || m_quitting)
+        return;
+    m_running[id].quickExits = 0;
+    const QList<qint64> pids = outsidePids(id);
+    if (pids.isEmpty()) {
+        setState(id, "stopped");
+        start(id);
+        return;
+    }
+    const App &app = m_apps.value(id);
+    setState(id, "starting", tr("Closing %1 outside Chathub…").arg(nameOf(id)));
+    if (std::any_of(pids.cbegin(), pids.cend(), isZaloServer) && !QStandardPaths::findExecutable("zalo-cli").isEmpty()) {
+        QProcess::startDetached("zalo-cli", {"stop"});
+    } else if (!app.quitArgs.isEmpty()) {
+        QProcess::startDetached(app.program, app.quitArgs);
+    } else {
+        // Electron quits cleanly on SIGTERM, as on logout.
+        for (qint64 pid : pids)
+            ::kill(pid_t(pid), SIGTERM);
+    }
+    waitUntilGone(id, 30);
+}
+
+// Every half second, up to 15 s; SIGTERM after 5 s if asking did not work.
+void NativeHost::waitUntilGone(const QString &id, int triesLeft) {
+    QTimer::singleShot(500, this, [this, id, triesLeft] {
+        if (m_quitting)
+            return;
+        const QList<qint64> pids = outsidePids(id);
+        if (pids.isEmpty()) {
+            setState(id, "stopped");
+            start(id);
+            return;
+        }
+        if (triesLeft <= 0) {
+            setState(id, "elsewhere", tr("%1 did not close. Quit it outside Chathub, then try again.").arg(nameOf(id)));
+            return;
+        }
+        if (triesLeft == 20)
+            for (qint64 pid : pids)
+                ::kill(pid_t(pid), SIGTERM);
+        waitUntilGone(id, triesLeft - 1);
+    });
 }
 
 // Enabled, awake services run; disabled or sleeping ones do not.
@@ -229,6 +361,12 @@ void NativeHost::start(const QString &id) {
     Running &r = m_running[id];
     if (r.process && r.process->state() != QProcess::NotRunning)
         return;
+    // The apps run once per user: starting a second copy would only bring up
+    // the window of the one outside Chathub.
+    if (const QList<qint64> outside = outsidePids(id); !outside.isEmpty()) {
+        markElsewhere(id, outside);
+        return;
+    }
 
     const QProcessEnvironment env = environmentFor(app);
     for (const QString &arg : app.args)
@@ -285,13 +423,12 @@ void NativeHost::finished(const QString &id, int code, QProcess::ExitStatus stat
         return;
     }
     if (quick && status == QProcess::NormalExit && code == 0) {
-        // Telegram and Slack hand over to a copy already running and exit.
-        setState(id, "elsewhere",
-                 tr("%1 is already open outside Chathub. Quit it there, then start it here.").arg(m_services->index(m_services->indexOf(id)).data(ServiceModel::NameRole).toString()));
+        // The apps hand over to a copy already running and exit.
+        markElsewhere(id, outsidePids(id));
         return;
     }
     if (quick && tail.contains("zalo-cli stop")) {
-        setState(id, "elsewhere", tr("Zalo is running in the background for zalo-cli. Stop it first (zalo-cli stop), then start it here."));
+        setState(id, "elsewhere", tr("Zalo is running in the background for zalo-cli."));
         return;
     }
     // Crashed: start again, unless it keeps dying right away.
