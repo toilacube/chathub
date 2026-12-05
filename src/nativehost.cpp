@@ -3,31 +3,42 @@
 #include "services.h"
 #include "textinputv1.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
+#include <QImage>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QClipboard>
 #include <QGuiApplication>
 #include <QHoverEvent>
 #include <QInputMethod>
 #include <QInputMethodEvent>
+#include <QKeyEvent>
 #include <QWaylandInputMethodControl>
 #include <QQuickWindow>
+#include <QSocketNotifier>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QWaylandKeyboard>
 #include <QWaylandSeat>
 #include <QWaylandSurface>
 #include <QWaylandView>
 
 #include <algorithm>
+#include <cerrno>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <signal.h>
+#include <unistd.h>
 #include <wayland-server-core.h>
 #include <wayland-server-protocol.h>
 
 NativeHost *HubCompositor::host = nullptr;
 
 namespace {
+
+void appCopied(wl_resource *source);  // clipboard, below
 
 QString firstExisting(const QStringList &paths) {
     for (const QString &p : paths)
@@ -162,11 +173,31 @@ void NativeHost::attach(QObject *compositor, QObject *window) {
     m_clipboardWatch.setArguments({"--watch", "echo", "changed"});
     connect(&m_clipboardWatch, &QProcess::readyReadStandardOutput, this, [this] {
         m_clipboardWatch.readAllStandardOutput();
-        if (!m_ignoreHostChange)
-            pullHostClipboard();
-        m_ignoreHostChange = false;
+        m_clipboardWatchDelay = 1000;
+        pullHostClipboard();
+    });
+    // Should wl-paste end (the desktop's compositor restarted, say): again,
+    // waiting longer each time it does not stay up.
+    connect(&m_clipboardWatch, &QProcess::stateChanged, this, [this](QProcess::ProcessState s) {
+        if (s != QProcess::NotRunning || m_quitting)
+            return;
+        QTimer::singleShot(m_clipboardWatchDelay, this, [this] {
+            if (!m_quitting && m_clipboardWatch.state() == QProcess::NotRunning)
+                m_clipboardWatch.start();
+        });
+        m_clipboardWatchDelay = std::min(m_clipboardWatchDelay * 2, 60000);
     });
     m_clipboardWatch.start();
+    // After Qt has moved the keyboard (queued): the app focused now gets the
+    // desktop's clipboard, unless one of the apps copied since.
+    if (QWaylandSeat *seat = m_compositor ? m_compositor->defaultSeat() : nullptr)
+        connect(seat, &QWaylandSeat::keyboardFocusChanged, this, [this](QWaylandSurface *now, QWaylandSurface *) {
+            if (now && m_hostOwnsSelection)
+                QMetaObject::invokeMethod(this, [this] {
+                    if (m_hostOwnsSelection && m_compositor && m_compositor->defaultSeat()->keyboardFocus())
+                        offerHostSelection();
+                }, Qt::QueuedConnection);
+        });
 
     connect(m_services, &QAbstractItemModel::dataChanged, this, [this] { syncWithModel(); });
     connect(qApp, &QCoreApplication::aboutToQuit, this, &NativeHost::stopAll);
@@ -644,8 +675,132 @@ void NativeHost::clearKeyboardFocus() {
 
 // ---- clipboard ----
 
+namespace {
+
+// Writes one paste into the pipe an app reads it from, without blocking
+// Chathub: Chromium (Zalo) reads only after a roundtrip to Chathub, and a
+// pipe holds 64 KiB, so writing an image at once would wait forever.
+class PasteWriter : public QObject {
+public:
+    PasteWriter(int fd, QByteArray data) : m_fd(fd), m_data(std::move(data)), m_notifier(fd, QSocketNotifier::Write) {
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        connect(&m_notifier, &QSocketNotifier::activated, this, &PasteWriter::pump);
+        QTimer::singleShot(30000, this, &PasteWriter::finish);  // an app that never reads
+        pump();
+    }
+    ~PasteWriter() override { ::close(m_fd); }
+
+private:
+    void pump() {
+        while (m_written < m_data.size()) {
+            const ssize_t n = ::write(m_fd, m_data.constData() + m_written, size_t(m_data.size() - m_written));
+            if (n > 0)
+                m_written += n;
+            else if (n < 0 && errno == EINTR)
+                continue;
+            else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+                return;  // on when the app has read some
+            else
+                break;  // the app closed its end
+        }
+        finish();
+    }
+    void finish() {
+        m_notifier.setEnabled(false);
+        deleteLater();
+    }
+
+    int m_fd;
+    QByteArray m_data;
+    qsizetype m_written = 0;
+    QSocketNotifier m_notifier;
+};
+
+// The desktop's clipboard as Chathub offers it to an app itself (not through
+// Qt's overrideSelection, which writes synchronously, and offers it only to
+// a client that has a wl_data_device, or crashes).
+struct HostOffer {
+    QList<QPair<QString, QByteArray>> formats;
+};
+
+const struct wl_data_offer_interface hostOfferImpl = {
+    [](wl_client *, wl_resource *, uint32_t, const char *) {},  // accept: for drags
+    [](wl_client *, wl_resource *offer, const char *mimeType, int32_t fd) {
+        const auto *o = static_cast<HostOffer *>(wl_resource_get_user_data(offer));
+        for (const auto &[format, data] : o->formats)
+            if (format == QLatin1StringView(mimeType)) {
+                new PasteWriter(fd, data);
+                return;
+            }
+        ::close(fd);
+    },
+    [](wl_client *, wl_resource *offer) { wl_resource_destroy(offer); },
+    [](wl_client *, wl_resource *) {},                      // finish: for drags
+    [](wl_client *, wl_resource *, uint32_t, uint32_t) {},  // set_actions: for drags
+};
+
+QList<wl_resource *> dataDevices(wl_client *client) {
+    QList<wl_resource *> out;
+    wl_client_for_each_resource(
+        client,
+        [](wl_resource *r, void *data) {
+            if (!qstrcmp(wl_resource_get_class(r), "wl_data_device"))
+                static_cast<QList<wl_resource *> *>(data)->append(r);
+            return WL_ITERATOR_CONTINUE;
+        },
+        &out);
+    return out;
+}
+
+// The wl_data_source of the app that copied last. When the desktop's
+// clipboard replaces it, that app is told (cancelled): Chromium pastes its
+// own copy for as long as it thinks it holds the clipboard.
+struct AppSelection {
+    wl_resource *source = nullptr;
+    wl_listener gone{};
+    void set(wl_resource *s);
+};
+AppSelection appSelection;
+
+void AppSelection::set(wl_resource *s) {
+    if (source)
+        wl_list_remove(&gone.link);
+    source = s;
+    if (!s)
+        return;
+    // The app that copied last let go of its copy (it quit, or Chromium
+    // dropped it) without another taking over: the apps would paste nothing.
+    // The desktop still holds that copy (wl-copy keeps it): give them that.
+    // Queued: this can run while libwayland destroys the client.
+    gone.notify = [](wl_listener *l, void *) {
+        wl_list_remove(&l->link);
+        appSelection.source = nullptr;
+        if (NativeHost *host = HubCompositor::host)
+            QMetaObject::invokeMethod(host, &NativeHost::appClipboardGone, Qt::QueuedConnection);
+    };
+    wl_resource_add_destroy_listener(s, &gone);
+}
+
+void appCopied(wl_resource *source) {
+    appSelection.set(source);
+}
+
+// What an app pastes first from a clipboard: its image, else its text.
+QByteArray primaryOf(const QMimeData &mime) {
+    for (const QString &f : mime.formats())
+        if (f.startsWith("image/"))
+            return mime.data(f);
+    return mime.data("text/plain;charset=utf-8");
+}
+
+}  // namespace
+
 void NativeHost::selectionFromClient(QMimeData *mime) {
-    if (!mime)
+    // Qt reads an app's copy type by type, which can take a while (Telegram
+    // encodes an image in each format): a read that ends after the desktop's
+    // clipboard replaced that copy must not overwrite the desktop with it.
+    // (The flag is cleared on the copy itself, before Qt starts reading.)
+    if (!mime || m_hostOwnsSelection)
         return;
     QString type;
     QByteArray data;
@@ -661,11 +816,16 @@ void NativeHost::selectionFromClient(QMimeData *mime) {
     }
     if (type.isEmpty())
         return;
-    // Giving the apps the desktop's clipboard comes back here as a client
-    // selection; sending it to the desktop again would loop.
-    if (m_pulling || data == m_lastFromHost)
+    // An app copying what it was given from the desktop (some copy what they
+    // paste) changes nothing there.
+    if (data == m_lastFromHost)
         return;
-    m_ignoreHostChange = true;
+    // wl-paste --watch hears this copy too: pullHostClipboard knows it. And
+    // the desktop holds it now.
+    m_exported.append(data);
+    if (m_exported.size() > 8)
+        m_exported.removeFirst();
+    m_lastFromHost = data;
     auto *p = new QProcess(this);
     connect(p, &QProcess::finished, p, &QObject::deleteLater);
     p->start("wl-copy", {"--type", type});
@@ -676,6 +836,37 @@ void NativeHost::selectionFromClient(QMimeData *mime) {
 void NativeHost::pullHostClipboard() {
     if (!m_compositor)
         return;
+    // Copied in one of Chathub's web pages: Chathub owns the desktop's
+    // clipboard, and wl-paste would wait on Chathub itself, which is busy
+    // waiting for wl-paste. Take it from Qt.
+    if (QClipboard *own = QGuiApplication::clipboard(); own->ownsClipboard()) {
+        const QMimeData *data = own->mimeData();
+        if (!data)
+            return;
+        QMimeData mime;
+        // "Copy image" in a web page is a QImage (application/x-qt-image),
+        // which Qt turns into image/png only for other programs.
+        if (data->hasImage()) {
+            QByteArray png;
+            QBuffer buffer(&png);
+            buffer.open(QIODevice::WriteOnly);
+            if (qvariant_cast<QImage>(data->imageData()).save(&buffer, "PNG"))
+                mime.setData("image/png", png);
+        }
+        for (const QString &f : data->formats())
+            if (f.startsWith("image/") || f == "text/uri-list" || f == "text/html")
+                mime.setData(f, data->data(f));
+        if (data->hasText()) {
+            const QByteArray utf8 = data->text().toUtf8();
+            mime.setData("text/plain;charset=utf-8", utf8);
+            mime.setData("text/plain", utf8);
+        }
+        // Nothing the apps paste (only HTML, say): their own copy stays.
+        if (primaryOf(mime).isEmpty())
+            return;
+        setHostSelection(mime, primaryOf(mime));
+        return;
+    }
     QProcess list;
     list.start("wl-paste", {"--list-types"});
     list.waitForFinished(2000);
@@ -697,24 +888,131 @@ void NativeHost::pullHostClipboard() {
         get.waitForFinished(3000);
         return get.readAllStandardOutput();
     };
-    if (!image.isEmpty()) {
+    if (!image.isEmpty())
         mime.setData(image, read(image));
-        m_lastFromHost = mime.data(image);
-    }
     if (types.contains("text/uri-list"))
         mime.setData("text/uri-list", read("text/uri-list"));
     if (text) {
         const QByteArray utf8 = read(types.contains("text/plain;charset=utf-8") ? "text/plain;charset=utf-8" : "text/plain");
         mime.setData("text/plain;charset=utf-8", utf8);
         mime.setData("text/plain", utf8);
-        if (image.isEmpty())
-            m_lastFromHost = utf8;
     }
+    setHostSelection(mime, primaryOf(mime));
+}
+
+void NativeHost::appClipboardGone() {
+    if (m_hostOwnsSelection || appSelection.source || m_quitting)
+        return;
+    m_exported.clear();
+    pullHostClipboard();
+}
+
+void NativeHost::setHostSelection(const QMimeData &mime, const QByteArray &primary) {
     if (mime.formats().isEmpty())
         return;
-    m_pulling = true;
-    m_compositor->overrideSelection(&mime);
-    m_pulling = false;
+    // An app's own copy, come back from the desktop: that app's selection
+    // (with all its formats) stays what the apps paste. Also an earlier copy
+    // whose echo comes late, after the app copied again.
+    if (const qsizetype i = m_exported.indexOf(primary); i >= 0) {
+        m_exported.remove(0, i);  // older ones have been seen
+        return;
+    }
+    m_exported.clear();
+    m_lastFromHost = primary;
+    m_hostSelection.clear();
+    for (const QString &f : mime.formats())
+        m_hostSelection.append({f, mime.data(f)});
+    m_hostOwnsSelection = true;
+    if (wl_resource *source = appSelection.source) {
+        appSelection.set(nullptr);
+        wl_data_source_send_cancelled(source);
+        wl_client_flush(wl_resource_get_client(source));
+    }
+    offerHostSelection();
+}
+
+// Gives the focused app the desktop's clipboard, as wl_data_device.selection
+// with an offer of Chathub's own.
+void NativeHost::offerHostSelection() {
+    QWaylandSeat *seat = m_compositor ? m_compositor->defaultSeat() : nullptr;
+    QWaylandSurface *focus = seat ? seat->keyboardFocus() : nullptr;
+    if (!focus || !focus->client() || m_hostSelection.isEmpty())
+        return;
+    wl_client *client = focus->client()->client();
+    for (wl_resource *device : dataDevices(client)) {
+        wl_resource *offer = wl_resource_create(client, &wl_data_offer_interface, wl_resource_get_version(device), 0);
+        if (!offer) {
+            wl_client_post_no_memory(client);
+            return;
+        }
+        wl_resource_set_implementation(offer, &hostOfferImpl, new HostOffer{m_hostSelection}, [](wl_resource *r) {
+            delete static_cast<HostOffer *>(wl_resource_get_user_data(r));
+        });
+        wl_data_device_send_data_offer(device, offer);
+        for (const auto &[format, data] : std::as_const(m_hostSelection))
+            wl_data_offer_send_offer(offer, format.toUtf8().constData());
+        wl_data_device_send_selection(device, offer);
+    }
+    wl_client_flush(client);
+}
+
+bool NativeHost::appSetsSelection(wl_client *client, wl_resource *source) {
+    if (source) {
+        // An app copied: its clipboard is the one the apps get again, from
+        // this moment, before Qt has read it.
+        m_hostOwnsSelection = false;
+        appCopied(source);
+        return true;
+    }
+    // An app clearing the clipboard. Chromium does that whenever its copy
+    // is cancelled, also when another app's copy replaced it; Qt does not
+    // check who owns the clipboard and would cancel that other app's copy
+    // (and, with the desktop's clipboard offered, send the focused app an
+    // empty one). Only the app that copied last may clear it.
+    return appSelection.source && wl_resource_get_client(appSelection.source) == client;
+}
+
+// ---- wl_data_device.set_selection ----
+//
+// Qt's handler is wrapped (see appSetsSelection): the data devices get a copy
+// of Qt's implementation with set_selection replaced, and Qt's generated code,
+// which recognizes its resources by their implementation, is told they are
+// still its own.
+
+namespace {
+
+// (struct: wl_data_device_interface alone is the wl_interface.)
+const struct wl_data_device_interface *qtDataDevice = nullptr;
+struct wl_data_device_interface hubDataDevice;
+
+void hubSetSelection(wl_client *client, wl_resource *device, wl_resource *source, uint32_t serial) {
+    if (HubCompositor::host && !HubCompositor::host->appSetsSelection(client, source))
+        return;
+    qtDataDevice->set_selection(client, device, source, serial);
+}
+
+}  // namespace
+
+extern "C" void wl_resource_set_implementation(wl_resource *resource, const void *implementation, void *data,
+                                               wl_resource_destroy_func_t destroy) {
+    using Set = void (*)(wl_resource *, const void *, void *, wl_resource_destroy_func_t);
+    static const auto real = reinterpret_cast<Set>(dlsym(RTLD_NEXT, "wl_resource_set_implementation"));
+    if (implementation && !qtDataDevice && !qstrcmp(wl_resource_get_class(resource), "wl_data_device")) {
+        qtDataDevice = static_cast<const struct wl_data_device_interface *>(implementation);
+        hubDataDevice = *qtDataDevice;
+        hubDataDevice.set_selection = hubSetSelection;
+    }
+    if (qtDataDevice && implementation == qtDataDevice)
+        implementation = &hubDataDevice;
+    real(resource, implementation, data, destroy);
+}
+
+extern "C" int wl_resource_instance_of(wl_resource *resource, const wl_interface *interface, const void *implementation) {
+    using InstanceOf = int (*)(wl_resource *, const wl_interface *, const void *);
+    static const auto real = reinterpret_cast<InstanceOf>(dlsym(RTLD_NEXT, "wl_resource_instance_of"));
+    if (qtDataDevice && implementation == qtDataDevice)
+        implementation = &hubDataDevice;
+    return real(resource, interface, implementation);
 }
 
 void HubCompositor::retainedSelectionReceived(QMimeData *mime) {
@@ -795,6 +1093,31 @@ void HubSurfaceItem::textInputChanged(QWaylandSurface *s) {
     setFlag(ItemAcceptsInputMethod, v1 || s->inputMethodControl()->property("enabled").toBool());
     if (hasActiveFocus())
         QGuiApplication::inputMethod()->update(Qt::ImQueryAll);
+}
+
+// A key that comes without its scan code (an input method can pass keys on
+// that way): Qt would hand it to an app with text-input as typed text, not
+// as a key, so Enter or Backspace would do nothing. Look the code up again.
+void HubSurfaceItem::keyPressEvent(QKeyEvent *e) {
+    QWaylandSeat *seat = compositor() ? compositor()->defaultSeat() : nullptr;
+    const uint code = e->nativeScanCode() == 0 && seat && seat->keyboard() ? seat->keyboard()->keyToScanCode(e->key()) : 0;
+    if (!code)
+        return QWaylandQuickShellSurfaceItem::keyPressEvent(e);
+    QKeyEvent copy(e->type(), e->key(), e->modifiers(), code, e->nativeVirtualKey(), e->nativeModifiers(), e->text(),
+                   e->isAutoRepeat(), e->count());
+    QWaylandQuickShellSurfaceItem::keyPressEvent(&copy);
+    e->setAccepted(copy.isAccepted());
+}
+
+void HubSurfaceItem::keyReleaseEvent(QKeyEvent *e) {
+    QWaylandSeat *seat = compositor() ? compositor()->defaultSeat() : nullptr;
+    const uint code = e->nativeScanCode() == 0 && seat && seat->keyboard() ? seat->keyboard()->keyToScanCode(e->key()) : 0;
+    if (!code)
+        return QWaylandQuickShellSurfaceItem::keyReleaseEvent(e);
+    QKeyEvent copy(e->type(), e->key(), e->modifiers(), code, e->nativeVirtualKey(), e->nativeModifiers(), e->text(),
+                   e->isAutoRepeat(), e->count());
+    QWaylandQuickShellSurfaceItem::keyReleaseEvent(&copy);
+    e->setAccepted(copy.isAccepted());
 }
 
 void HubSurfaceItem::inputMethodEvent(QInputMethodEvent *e) {

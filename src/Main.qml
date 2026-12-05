@@ -64,7 +64,15 @@ HubCompositor {
             y: popup ? f * (popup.unconstrainedPosition.y + (parent.shellSurface ? parent.shellSurface.windowGeometry.y : 0)
                             - (shellSurface && shellSurface.windowGeometry ? shellSurface.windowGeometry.y : 0)) : 0
             z: 100
-            onSurfaceDestroyed: destroy()
+            // A menu you typed in (a search box, an emoji picker) gives the
+            // keyboard back to its window when it closes.
+            onSurfaceDestroyed: {
+                if (activeFocus && Window.active && parent && parent.surface && parent.takeFocus) {
+                    parent.takeFocus()
+                    parent.forceActiveFocus()
+                }
+                destroy()
+            }
         }
     }
 
@@ -128,6 +136,8 @@ HubCompositor {
         const view = views.count > services.current ? views.itemAt(services.current) : null
         return view ? view.model.native === true : false
     }
+    // One of the desktop apps' windows or menus has the keyboard.
+    readonly property bool appHasKeyboard: activeFocusItem instanceof HubSurfaceItem
 
     // Closing hides the window; the chats keep running in the background so
     // their notifications still arrive. Launching Chathub again shows it.
@@ -152,19 +162,27 @@ HubCompositor {
     }
 
     // Every shortcut has Ctrl, so nothing typed into a chat triggers one.
+    // While Telegram, Slack or Zalo has the keyboard (appHasKeyboard, also in
+    // split view and in their menus) the keys go to the app, which has its
+    // own Ctrl+, and so on; Chathub keeps only hiding and quitting (the
+    // apps' Ctrl+W/Q would close their window inside Chathub, leaving an
+    // empty pane), moving between services (Ctrl+1 … 9, Ctrl+Tab) and F1,
+    // which no app uses.
     Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: { win.quitting = true; Qt.quit() } }
     Shortcut { sequence: "Ctrl+W"; context: Qt.ApplicationShortcut; onActivated: win.close() }
     Shortcut { sequence: "F1"; context: Qt.ApplicationShortcut; onActivated: help.visible ? help.close() : help.open() }
-    Shortcut { sequence: "Ctrl+,"; context: Qt.ApplicationShortcut; onActivated: settings.open() }
-    Shortcut { sequence: "Ctrl+Shift+D"; context: Qt.ApplicationShortcut; onActivated: services.doNotDisturb = !services.doNotDisturb }
-    Shortcut { sequence: "Ctrl+Shift+L"; context: Qt.ApplicationShortcut; onActivated: services.lightMode = !services.lightMode }
-    Shortcut { sequence: "Ctrl+\\"; context: Qt.ApplicationShortcut; onActivated: services.toggleSplit() }
-    Shortcut { sequences: ["Ctrl+Tab", "Ctrl+PgDown"]; context: Qt.ApplicationShortcut; onActivated: services.step(1) }
-    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab", "Ctrl+PgUp"]; context: Qt.ApplicationShortcut; onActivated: services.step(-1) }
-    Shortcut { enabled: !win.currentNative; sequences: ["Ctrl+R", "F5"]; context: Qt.ApplicationShortcut; onActivated: win.currentView().reload() }
-    Shortcut { enabled: !win.currentNative; sequences: ["Ctrl+=", "Ctrl++"]; context: Qt.ApplicationShortcut; onActivated: win.currentView().zoomBy(0.1) }
-    Shortcut { enabled: !win.currentNative; sequence: "Ctrl+-"; context: Qt.ApplicationShortcut; onActivated: win.currentView().zoomBy(-0.1) }
-    Shortcut { enabled: !win.currentNative; sequence: "Ctrl+0"; context: Qt.ApplicationShortcut; onActivated: win.currentView().zoomBy(0) }
+    Shortcut { enabled: !win.appHasKeyboard; sequence: "Ctrl+,"; context: Qt.ApplicationShortcut; onActivated: settings.open() }
+    Shortcut { enabled: !win.appHasKeyboard; sequence: "Ctrl+Shift+D"; context: Qt.ApplicationShortcut; onActivated: services.doNotDisturb = !services.doNotDisturb }
+    Shortcut { enabled: !win.appHasKeyboard; sequence: "Ctrl+Shift+L"; context: Qt.ApplicationShortcut; onActivated: services.lightMode = !services.lightMode }
+    Shortcut { enabled: !win.appHasKeyboard; sequence: "Ctrl+\\"; context: Qt.ApplicationShortcut; onActivated: services.toggleSplit() }
+    Shortcut { sequence: "Ctrl+Tab"; context: Qt.ApplicationShortcut; onActivated: services.step(1) }
+    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab"]; context: Qt.ApplicationShortcut; onActivated: services.step(-1) }
+    Shortcut { enabled: !win.appHasKeyboard; sequence: "Ctrl+PgDown"; context: Qt.ApplicationShortcut; onActivated: services.step(1) }
+    Shortcut { enabled: !win.appHasKeyboard; sequence: "Ctrl+PgUp"; context: Qt.ApplicationShortcut; onActivated: services.step(-1) }
+    Shortcut { enabled: !win.currentNative && !win.appHasKeyboard; sequences: ["Ctrl+R", "F5"]; context: Qt.ApplicationShortcut; onActivated: win.currentView().reload() }
+    Shortcut { enabled: !win.currentNative && !win.appHasKeyboard; sequences: ["Ctrl+=", "Ctrl++"]; context: Qt.ApplicationShortcut; onActivated: win.currentView().zoomBy(0.1) }
+    Shortcut { enabled: !win.currentNative && !win.appHasKeyboard; sequence: "Ctrl+-"; context: Qt.ApplicationShortcut; onActivated: win.currentView().zoomBy(-0.1) }
+    Shortcut { enabled: !win.currentNative && !win.appHasKeyboard; sequence: "Ctrl+0"; context: Qt.ApplicationShortcut; onActivated: win.currentView().zoomBy(0) }
 
     Repeater {
         model: 9

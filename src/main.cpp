@@ -63,6 +63,11 @@ void quitOnSignals(QObject *window) {
     sa.sa_flags = SA_RESTART;
     ::sigaction(SIGTERM, &sa, nullptr);
     ::sigaction(SIGINT, &sa, nullptr);
+    // An app that closes its end while Chathub writes it a paste: the write
+    // fails, Chathub goes on. A handler, not SIG_IGN, which the apps started
+    // from here would inherit.
+    sa.sa_handler = [](int) {};
+    ::sigaction(SIGPIPE, &sa, nullptr);
 }
 
 // chathub-$USER, or the test's CHATHUB_WAYLAND_SOCKET, so a sandbox does not

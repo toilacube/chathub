@@ -2,13 +2,16 @@
 
 #include <QCoreApplication>
 #include <QFile>
+#include <QHash>
 #include <QInputMethodEvent>
+#include <QKeyEvent>
 #include <QLocalSocket>
 #include <QMouseEvent>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlExpression>
 #include <QQuickWindow>
+#include <qpa/qwindowsysteminterface.h>
 
 DebugSocket::DebugSocket(const QString &path, QObject *root, QQuickWindow *window, QObject *parent)
     : QObject(parent), m_root(root), m_window(window) {
@@ -77,6 +80,39 @@ QString DebugSocket::command(const QString &line) {
         for (int i = 0; i < 4; ++i)
             send(Qt::ScrollUpdate, {0, dy / 4});
         send(Qt::ScrollEnd, {});
+        return "ok";
+    }
+    // key ctrl+v | key ctrl+c | key a | key enter: presses and releases, with
+    // the evdev+8 scan codes, queued like the desktop's keys: through the
+    // input method (fcitx5) and the compositor's modifier tracking.
+    if (cmd == "key") {
+        struct K { Qt::Key key; quint32 code; quint32 sym; QString text; };
+        static const QHash<QString, K> keys{
+            {"ctrl", {Qt::Key_Control, 37, 0xffe3, {}}}, {"shift", {Qt::Key_Shift, 50, 0xffe1, {}}},
+            {"enter", {Qt::Key_Return, 36, 0xff0d, "\r"}}, {"backspace", {Qt::Key_Backspace, 22, 0xff08, "\b"}},
+            {"a", {Qt::Key_A, 38, 'a', "a"}}, {"c", {Qt::Key_C, 54, 'c', "c"}},
+            {"v", {Qt::Key_V, 55, 'v', "v"}}, {"x", {Qt::Key_X, 53, 'x', "x"}}, {"w", {Qt::Key_W, 25, 'w', "w"}},
+        };
+        QList<K> combo;
+        for (const QString &name : a.value(0).toLower().split('+'))
+            if (keys.contains(name))
+                combo << keys[name];
+            else
+                return "unknown key " + name;
+        Qt::KeyboardModifiers mods;
+        auto modOf = [](Qt::Key k) {
+            return k == Qt::Key_Control ? Qt::ControlModifier : k == Qt::Key_Shift ? Qt::ShiftModifier : Qt::NoModifier;
+        };
+        for (const K &k : combo) {
+            mods |= modOf(k.key);
+            QWindowSystemInterface::handleExtendedKeyEvent(m_window, QEvent::KeyPress, k.key, mods, k.code, k.sym, 0,
+                                                           mods & ~modOf(k.key) ? QString() : k.text);
+        }
+        for (auto it = combo.crbegin(); it != combo.crend(); ++it) {
+            QWindowSystemInterface::handleExtendedKeyEvent(m_window, QEvent::KeyRelease, it->key, mods, it->code,
+                                                           it->sym, 0, mods & ~modOf(it->key) ? QString() : it->text);
+            mods &= ~modOf(it->key);
+        }
         return "ok";
     }
     // ime preedit <text> | ime commit <text> | ime replace <from> <length> <text>

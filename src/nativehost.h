@@ -124,9 +124,27 @@ private:
     QPointer<QWaylandCompositor> m_compositor;
     QPointer<QQuickWindow> m_window;
     QProcess m_clipboardWatch;
+    int m_clipboardWatchDelay = 1000;  // before starting wl-paste again
+    // What the desktop holds (as far as the apps go), and the apps' copies
+    // given to it whose echo from wl-paste --watch may still come: neither
+    // must come back as a new copy from the other side.
     QByteArray m_lastFromHost;
-    bool m_pulling = false;
-    bool m_ignoreHostChange = false;
+    QList<QByteArray> m_exported;
+    // The desktop's clipboard as last given to the apps. Wayland gives a
+    // clipboard only to the focused app, and Chathub's apps have no focus
+    // while you copy elsewhere: so it is offered again on each focus, until
+    // an app copies something itself.
+    QList<QPair<QString, QByteArray>> m_hostSelection;
+    bool m_hostOwnsSelection = false;
+    void offerHostSelection();
+    void setHostSelection(const QMimeData &mime, const QByteArray &primary);
+
+public:
+    // (clipboard code in nativehost.cpp)
+    void appClipboardGone();
+    bool appSetsSelection(struct wl_client *client, struct wl_resource *source);
+
+private:
     bool m_quitting = false;
 };
 
@@ -162,6 +180,8 @@ protected:
     void mousePressEvent(QMouseEvent *e) override;
     void mouseReleaseEvent(QMouseEvent *e) override;
     void wheelEvent(QWheelEvent *e) override;
+    void keyPressEvent(QKeyEvent *e) override;
+    void keyReleaseEvent(QKeyEvent *e) override;
     void inputMethodEvent(QInputMethodEvent *e) override;
 
 public:

@@ -54,8 +54,36 @@ Item {
             nativeHost.clearKeyboardFocus()
             return
         }
-        if (!isCurrent || !visible || windows.length === 0)
+        if (!isCurrent || !visible)
             return
+        if (windows.length === 0) {
+            // Once the other panes' visibility has settled too.
+            Qt.callLater(root.dropHiddenFocus)
+            return
+        }
+        const item = windows[windows.length - 1]
+        item.takeFocus()
+        item.forceActiveFocus()
+    }
+    // Nothing of this app on screen (its status page): the app shown before
+    // must not keep the keyboard while hidden. An app still on screen (the
+    // other pane of split view) keeps it.
+    function dropHiddenFocus() {
+        if (!windowActive || !isCurrent || !visible || windows.length > 0)
+            return
+        const f = Window.activeFocusItem
+        if (f instanceof HubSurfaceItem && !f.visible) {
+            root.forceActiveFocus()
+            nativeHost.clearKeyboardFocus()
+        }
+    }
+    // The keyboard back to the top window after one you typed in closed;
+    // also in split view, where the pane you type in need not be current.
+    function refocusTop() {
+        if (!windowActive || !visible)
+            return
+        if (windows.length === 0)
+            return updateFocus()
         const item = windows[windows.length - 1]
         item.takeFocus()
         item.forceActiveFocus()
@@ -117,8 +145,14 @@ Item {
             }
             z: dialog ? 10 : 0
             onSurfaceDestroyed: {
+                // A dialog or second window you were typing in closed: the
+                // keyboard goes back to the window below it (not when it
+                // closed on its own while you type elsewhere).
+                const hadKeyboard = activeFocus
                 root.windows = root.windows.filter(w => w !== this)
                 destroy()
+                if (hadKeyboard)
+                    Qt.callLater(root.refocusTop)
             }
         }
     }

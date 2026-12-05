@@ -34,6 +34,7 @@ Popup {
         ["Ctrl+W", qsTr("Hide the window (chats keep running)")],
         ["Ctrl+Q", qsTr("Quit")],
         ["F1", qsTr("Show this list")],
+        ["Telegram · Slack · Zalo", qsTr("Only Ctrl+1 … 9, Ctrl+Tab, Ctrl+W, Ctrl+Q and F1: other keys go to the app")],
     ]
 
     ColumnLayout {
