@@ -225,6 +225,13 @@ impl Supervisor {
     /// The environment of a native app: Chathub's display, Wayland for every toolkit, and the
     /// app's own additions.
     pub fn environment(&self, cmd: &mut Command, app: &App) {
+        if let Ok(host) = std::env::var("WAYLAND_DISPLAY") {
+            cmd.env("CHATHUB_HOST_WAYLAND_DISPLAY", host);
+            if let Some(dir) = wrapper_dir() {
+                let path = std::env::var("PATH").unwrap_or_default();
+                cmd.env("PATH", format!("{}:{path}", dir.display()));
+            }
+        }
         cmd.env("WAYLAND_DISPLAY", &self.socket)
             .env_remove("DISPLAY")
             .env("XDG_SESSION_TYPE", "wayland")
@@ -568,6 +575,36 @@ fn tail(mut pipe: Box<dyn Read + Send>, out: Arc<Mutex<Vec<u8>>>) {
 
 /// The child gets SIGTERM if Chathub dies without stopping it (a crash, SIGKILL, the end of a
 /// headless run): no app or browser is left behind on a display that is gone.
+/// A directory with an `xdg-open` for the apps: the apps see Chathub's display, but the links
+/// they open belong in the desktop's browser, so it runs the real one on the desktop's display.
+fn wrapper_dir() -> Option<&'static std::path::Path> {
+    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from)?;
+        let dir = runtime.join("chathub-rune").join("bin");
+        // Never a wrapper itself (Chathub started from one of its own apps, or from the Qt one's).
+        let real = std::env::var_os("PATH")
+            .into_iter()
+            .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+            .filter(|d| *d != dir && !d.starts_with(runtime.join("chathub")))
+            .map(|d| d.join("xdg-open"))
+            .find(|f| f.is_file())?;
+        std::fs::create_dir_all(&dir).ok()?;
+        let script = format!(
+            "#!/bin/sh\n# Written by Chathub: open links from its apps on the desktop.\n\
+             WAYLAND_DISPLAY=\"$CHATHUB_HOST_WAYLAND_DISPLAY\" exec '{}' \"$@\"\n",
+            real.display().to_string().replace('\'', r"'\''")
+        );
+        let tmp = dir.join(format!("xdg-open.{}", std::process::id()));
+        std::fs::write(&tmp, script).ok()?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).ok()?;
+        std::fs::rename(&tmp, dir.join("xdg-open")).ok()?;
+        Some(dir)
+    })
+    .as_deref()
+}
+
 pub fn die_with_parent(cmd: &mut Command) {
     use std::os::unix::process::CommandExt;
     // SAFETY: prctl is async-signal-safe and touches only the child between fork and exec.

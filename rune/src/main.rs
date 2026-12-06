@@ -7,6 +7,7 @@
 //! clicks, notification clicks and the hibernation timer reach the UI through `AppHandle::update`.
 
 mod apps;
+mod clipboard;
 mod comp;
 mod control;
 mod desktop;
@@ -597,10 +598,14 @@ fn key_down(s: &mut Hub, ev: &KeyEvent, _: &mut Tx) -> bool {
             s.send(Input::Key { code, pressed });
         }
         None => {
-            // Typed text says itself whether Shift made it ("H", "!"), whatever `mods` reports.
+            // Typed text says itself whether Shift made it ("H", "!"), whatever `mods` reports;
+            // with Ctrl or Alt held it is a shortcut, whose Shift counts (Ctrl+Shift+V pastes in a
+            // terminal).
             let mut mods = ev.mods;
             if let rune::Key::Text(t) = &ev.key {
-                mods.shift = t.chars().next().is_some_and(keymap::needs_shift);
+                let needs = t.chars().next().is_some_and(keymap::needs_shift);
+                let shortcut = mods.ctrl || mods.cmd || mods.alt;
+                mods.shift = needs || (shortcut && mods.shift);
             }
             sync_mods(s, mods);
             // A held key repeats as more presses; the client sees each as a fresh press.

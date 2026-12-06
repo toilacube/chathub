@@ -45,10 +45,12 @@ use smithay::wayland::compositor::{
 };
 use smithay::wayland::dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf};
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
-use smithay::wayland::selection::SelectionHandler;
 use smithay::wayland::selection::data_device::{
-    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler, set_data_device_focus,
+    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler, clear_data_device_selection,
+    current_data_device_selection_userdata, request_data_device_client_selection, set_data_device_focus,
+    set_data_device_selection,
 };
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData};
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
@@ -235,6 +237,9 @@ pub struct Hub {
     signal: LoopSignal,
     quit_done: Option<Box<dyn FnOnce() + Send>>,
     quitting: Option<Instant>,
+    clipboard: Option<crate::clipboard::Bridge>,
+    /// The type an app's new copy goes to the desktop as, read on the next tick.
+    app_copy: Option<String>,
 }
 
 #[derive(Default)]
@@ -320,6 +325,13 @@ pub fn run(w: Wiring) {
         },
     )
     .expect("timer");
+    let (clip_tx, clip_rx) = smithay::reexports::calloop::channel::channel();
+    lh.insert_source(clip_rx, |ev, _, hub: &mut Hub| {
+        if let ChannelEvent::Msg(ev) = ev {
+            hub.clipboard_event(ev);
+        }
+    })
+    .expect("clipboard source");
 
     eprintln!("[comp] listening on {socket_name}");
     let last_popup: Arc<Mutex<Option<String>>> = Arc::default();
@@ -380,6 +392,8 @@ pub fn run(w: Wiring) {
         signal: event_loop.get_signal(),
         quit_done: Some(w.quit_done),
         quitting: None,
+        clipboard: crate::clipboard::Bridge::new(clip_tx),
+        app_copy: None,
     };
     event_loop
         .run(None, &mut hub, |hub| {
@@ -935,6 +949,9 @@ impl Hub {
         }
         self.space.refresh();
         self.popups.cleanup();
+        if self.app_copy.is_some() {
+            self.take_app_copy();
+        }
 
         let (due, later): (Vec<_>, Vec<_>) = self
             .recopy
@@ -956,6 +973,9 @@ impl Hub {
             self.last_slow_tick = Instant::now();
             self.sup.tick();
             self.browser.tick();
+            if let Some(c) = self.clipboard.as_mut() {
+                c.tick();
+            }
             self.dirty = true;
         }
         if let Some(since) = self.quitting {
@@ -1359,8 +1379,70 @@ impl SeatHandler for Hub {
         set_data_device_focus(&self.dh, seat, client);
     }
 }
+impl Hub {
+    /// Sends the app's new copy (its best type) to the desktop.
+    fn take_app_copy(&mut self) {
+        let (Some(mime), Some(bridge)) = (self.app_copy.take(), self.clipboard.as_mut()) else {
+            return;
+        };
+        let (read, write) = match std::io::pipe() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("[clipboard] pipe: {e}");
+                return;
+            }
+        };
+        match request_data_device_client_selection(&self.seat, mime.clone(), write.into()) {
+            Ok(()) => {
+                eprintln!("[clipboard] app copy: {mime}");
+                bridge.copy_from(mime, read);
+            }
+            // Replaced in the meantime (by the desktop's copy, or cleared).
+            Err(e) => eprintln!("[clipboard] app copy {mime}: {e}"),
+        }
+    }
+
+    fn clipboard_event(&mut self, ev: crate::clipboard::Event) {
+        let Some(bridge) = self.clipboard.as_mut() else {
+            return;
+        };
+        match ev {
+            crate::clipboard::Event::WatchEnded => bridge.watch_ended(),
+            crate::clipboard::Event::Desktop(types) => {
+                if bridge.is_echo() {
+                    return;
+                }
+                if !types.is_empty() {
+                    eprintln!("[clipboard] desktop copy: {}", types.join(", "));
+                    set_data_device_selection(&self.dh, &self.seat, types, ());
+                } else if current_data_device_selection_userdata(&self.seat).is_some() {
+                    // The desktop's clipboard was emptied; an app's own copy stays.
+                    clear_data_device_selection(&self.dh, &self.seat);
+                }
+            }
+        }
+    }
+}
+
 impl SelectionHandler for Hub {
     type SelectionUserData = ();
+
+    /// An app copied: its copy goes to the desktop too, once Smithay has made it the selection
+    /// (it calls this just before; the next tick reads it).
+    fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
+        if ty != SelectionTarget::Clipboard || self.clipboard.is_none() {
+            return;
+        }
+        self.app_copy = source.and_then(|s| crate::clipboard::pick(&s.mime_types()));
+    }
+
+    /// An app pastes the desktop's copy.
+    fn send_selection(&mut self, ty: SelectionTarget, mime_type: String, fd: std::os::fd::OwnedFd, _seat: Seat<Self>, _: &()) {
+        if let (SelectionTarget::Clipboard, Some(bridge)) = (ty, self.clipboard.as_ref()) {
+            eprintln!("[clipboard] paste in an app: {mime_type}");
+            bridge.paste_into(&mime_type, fd);
+        }
+    }
 }
 impl DataDeviceHandler for Hub {
     fn data_device_state(&self) -> &DataDeviceState {

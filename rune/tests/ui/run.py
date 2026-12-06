@@ -96,6 +96,14 @@ def run(name: str, lang: str, keep: bool) -> bool:
         }
     )
     stand_ins(tmp, env)
+    # The test inherits the desktop's WAYLAND_DISPLAY: without this the clipboard bridge would
+    # read and write the user's real clipboard. A fake one in a directory takes its place.
+    clip = tmp / "clipboard"
+    fake_wl = f"{sys.executable} -I {HERE / 'fake_wl.py'} {clip}"
+    env["CHATHUB_WL_PASTE"] = f"{fake_wl} paste"
+    env["CHATHUB_WL_COPY"] = f"{fake_wl} copy"
+    env["CLIP_DIR"] = str(clip)
+    subprocess.run(fake_wl.split() + ["set", "text/plain;charset=utf-8", "copied before Chathub started"], check=True)
     (tmp / "downloads").mkdir()
     if name == "sleep":
         # WhatsApp and X sleep after 3 s out of sight; the check runs every 0.5 s.
@@ -121,6 +129,10 @@ def run(name: str, lang: str, keep: bool) -> bool:
             r = subprocess.run([str(BIN), cmd, "telegram"], env=env, capture_output=True, timeout=30)
             commands.append((cmd, r.returncode, r.stdout.decode().strip(), r.stderr.decode().strip()))
             print(f"[ui] chathub-rune {cmd} telegram -> {r.returncode} {r.stdout.decode().strip()!r}")
+    if name == "input":
+        # Someone copies on the desktop while Chathub runs.
+        time.sleep(max(0.0, start + 11.0 - time.time()))
+        subprocess.run(fake_wl.split() + ["set", "text/plain;charset=utf-8", "Dán từ desktop 🌸"], check=True)
     try:
         proc.wait(timeout=240)
     except subprocess.TimeoutExpired:
@@ -180,6 +192,22 @@ def run(name: str, lang: str, keep: bool) -> bool:
         expect("[chathub] x asleep", "X fell asleep")
         expect("want native=[\"zalo\", \"slack\", \"telegram\"] web=[\"messenger\"]", "asleep services stopped")
         expect("[chathub] whatsapp window", "WhatsApp woke up when opened")
+    if name == "input":
+        expect("[clipboard] desktop copy: text/plain;charset=utf-8", "the desktop's copy offered to the apps")
+        expect("[clipboard] app copy: text/plain;charset=utf-8", "the app's copy taken for the desktop")
+        copies = (clip / "copies").read_text() if (clip / "copies").exists() else ""
+        want = "text/plain;charset=utf-8 " + "Tôi copy từ app".encode().hex()
+        if want not in copies.splitlines():
+            ok = fail(f"the desktop did not get the app's copy: {copies!r}")
+        else:
+            print("ok: copy in the app -> desktop clipboard (Vietnamese intact)")
+        if len(copies.splitlines()) != 1:
+            ok = fail(f"the app's copy went to the desktop more than once: {copies!r}")
+        pasted = (clip / "pasted").read_text() if (clip / "pasted").exists() else None
+        if pasted != "Dán từ desktop 🌸":
+            ok = fail(f"pasted into the app: {pasted!r}")
+        else:
+            print("ok: copy on the desktop -> pasted in the app (Vietnamese and emoji intact)")
 
     # Rune writes a frame every 1/fps s; keep the one at each mark, named after it.
     marks = json.loads(script.read_text())
