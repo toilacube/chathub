@@ -39,6 +39,8 @@ impl State {
 /// An exit this soon after the start counts as "quick": a hand-over or a crash at launch.
 const QUICK: Duration = Duration::from_secs(8);
 const RESTART_DELAY: Duration = Duration::from_secs(2);
+/// How often an app open outside Chathub is checked for having quit there.
+const ELSEWHERE_CHECK: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct Running {
@@ -56,6 +58,11 @@ struct Running {
     /// When the copies still outside get SIGTERM: asking (`zalo-cli stop`) did not work, or
     /// it only closed zalo-cli's background Zalo and a window copy is left.
     take_over_term_at: Option<Instant>,
+    /// When the copy outside Chathub was last looked for.
+    elsewhere_checked: Option<Instant>,
+    /// Elsewhere because a copy outside was found (not only because the app said so as it
+    /// exited): once that copy is gone, the app may move here.
+    seen_outside: bool,
     output: Arc<Mutex<Vec<u8>>>,
 }
 
@@ -220,6 +227,7 @@ impl Supervisor {
             format!("{} is open outside Chathub.", Self::name(id))
         };
         self.set(id, State::Elsewhere, message);
+        self.running.entry(id.to_string()).or_default().seen_outside = !pids.is_empty();
     }
 
     /// The environment of a native app: Chathub's display, Wayland for every toolkit, and the
@@ -351,8 +359,10 @@ impl Supervisor {
     }
 
     /// Children that exited, restarts that are due, copies that went away. Called a few times
-    /// a second.
-    pub fn tick(&mut self) {
+    /// a second. True when a copy outside Chathub went away and its app is stopped here: the
+    /// caller starts the apps the user wants on.
+    pub fn tick(&mut self) -> bool {
+        let mut freed = false;
         let ids: Vec<String> = self.apps.keys().cloned().collect();
         for id in ids {
             let mut exited = None;
@@ -393,12 +403,35 @@ impl Supervisor {
                     self.set(&id, State::Stopped, "");
                     self.start(&id);
                 } else if now >= until {
-                    self.running.get_mut(&id).unwrap().take_over_until = None;
+                    let r = self.running.get_mut(&id).unwrap();
+                    r.take_over_until = None;
+                    r.seen_outside = true;
                     self.set(
                         &id,
                         State::Elsewhere,
                         format!("{} did not close.", Self::name(&id)),
                     );
+                }
+                continue;
+            }
+            // The copy outside Chathub quit: the app is stopped here, and the caller starts it
+            // if the user wants it on (so it moves here by itself, as its pane says).
+            if r.child.is_none()
+                && r.state == Some(State::Elsewhere)
+                && r.seen_outside
+                && !r.held
+                && !self.quitting
+            {
+                if r.elsewhere_checked
+                    .is_some_and(|t| now < t + ELSEWHERE_CHECK)
+                {
+                    continue;
+                }
+                self.running.get_mut(&id).unwrap().elsewhere_checked = Some(now);
+                if self.outside_pids(&id).is_empty() {
+                    self.running.get_mut(&id).unwrap().seen_outside = false;
+                    self.set(&id, State::Stopped, "");
+                    freed = true;
                 }
                 continue;
             }
@@ -414,6 +447,7 @@ impl Supervisor {
                 }
             }
         }
+        freed
     }
 
     fn finished(&mut self, id: &str, code: Option<i32>) {
@@ -796,6 +830,64 @@ mod tests {
             sup.tick();
             !matches!(sup.state("slack"), State::Elsewhere | State::Stopped)
         }));
+        sup.stop_all();
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn moves_here_when_the_copy_outside_quits() {
+        // The pane says the app moves here by itself once the copy outside quits.
+        let (home, slack, env) = fake_slack();
+        let mut sup = Supervisor::new(
+            apps(&env),
+            format!("chathub-test-moves-{}", std::process::id()),
+        );
+        let mut outside = Command::new(&slack)
+            .arg("60")
+            .env_remove("WAYLAND_DISPLAY")
+            .spawn()
+            .unwrap();
+        assert!(wait_until(|| !sup.outside_pids("slack").is_empty()));
+        sup.start("slack");
+        assert_eq!(sup.state("slack"), State::Elsewhere);
+        for _ in 0..5 {
+            assert!(!sup.tick());
+        }
+        assert_eq!(sup.state("slack"), State::Elsewhere);
+
+        outside.kill().unwrap();
+        outside.wait().unwrap();
+        // Stopped here and reported, so the compositor starts it if the user wants it on.
+        let mut freed = false;
+        assert!(wait_until(|| {
+            freed |= sup.tick();
+            sup.state("slack") == State::Stopped
+        }));
+        assert!(freed);
+        assert!(!sup.tick());
+        sup.stop_all();
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn stays_elsewhere_when_only_the_app_said_so() {
+        // An app that exits saying it runs elsewhere (Zalo's launcher, about zalo-cli's
+        // server) with no copy found outside is not started again and again.
+        let (home, _slack, env) = fake_slack();
+        let mut sup = Supervisor::new(
+            apps(&env),
+            format!("chathub-test-said-{}", std::process::id()),
+        );
+        sup.set(
+            "slack",
+            State::Elsewhere,
+            "Zalo is running in the background for zalo-cli.",
+        );
+        for _ in 0..3 {
+            assert!(!sup.tick());
+            std::thread::sleep(ELSEWHERE_CHECK / 2);
+        }
+        assert_eq!(sup.state("slack"), State::Elsewhere);
         sup.stop_all();
         let _ = std::fs::remove_dir_all(home);
     }
