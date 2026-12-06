@@ -490,7 +490,14 @@ def main():
     names = [a for a in args if not a.startswith("--") and a not in ("vi", "en")] or ["smoke"]
     lang = "vi" if "--lang" in args and args[args.index("--lang") + 1] == "vi" else "en"
     keep = "--keep" in args
-    results = [run(n, lang, keep) for n in names]
+    try:
+        results = [run(n, lang, keep) for n in names]
+    finally:
+        # Rune's single-instance lock and socket outlive the test's instance id: remove them.
+        runtime = os.environ.get("XDG_RUNTIME_DIR")
+        if runtime:
+            for f in Path(runtime).glob(f"rune-instance-dev.chathub.RuneTest{os.getpid()}.*"):
+                f.unlink(missing_ok=True)
     sys.exit(0 if all(results) else 1)
 
 

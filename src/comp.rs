@@ -222,6 +222,10 @@ pub struct Hub {
     space: Space<Window>,
     output: Output,
     size: (i32, i32),
+    /// The scale the apps draw for: the largest the window has had. Telegram does not follow
+    /// a smaller scale (it draws for 1x but keeps buffer scale 2, at half size), so it never
+    /// goes down; on a monitor with a smaller scale the scene draws the apps scaled down.
+    app_scale: f64,
     panes: Vec<Pane>,
     current: String,
     active: bool,
@@ -389,6 +393,7 @@ pub fn run(w: Wiring) {
         space: Space::default(),
         output,
         size: (0, 0),
+        app_scale: 0.0,
         panes: Vec::new(),
         current: String::new(),
         active: false,
@@ -587,8 +592,13 @@ impl Hub {
                 panes,
                 current,
             } => {
-                if (w, h) != self.size {
+                let scale = scale.max(self.app_scale);
+                if (w, h) != self.size || scale != self.app_scale {
+                    if debug() && scale != self.app_scale {
+                        eprintln!("[comp] apps draw for scale {scale}");
+                    }
                     self.size = (w, h);
+                    self.app_scale = scale;
                     let mode = Mode {
                         size: (
                             (w as f64 * scale).round() as i32,
@@ -1025,7 +1035,10 @@ impl Hub {
 
         if self.last_slow_tick.elapsed() >= Duration::from_millis(250) {
             self.last_slow_tick = Instant::now();
-            self.sup.tick();
+            // A copy outside Chathub went away: its app moves here if it is on.
+            if self.sup.tick() && self.sized {
+                self.apply_wants();
+            }
             self.browser.tick();
             if let Some(c) = self.clipboard.as_mut() {
                 c.tick();
