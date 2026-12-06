@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chathub web test</title>
+<!-- A stand-in web service for the UI tests: each button exercises one thing Chathub does for a
+     web app (badge, notification, popup, external link, download). The buttons sit at fixed
+     window coordinates: x=248 and y=52/124/196/268/340/412 with the 64 pt sidebar. -->
+<style>
+  body { margin: 0; font: 18px sans-serif; background: #f4f6fb; color: #111; }
+  .col { position: absolute; left: 24px; top: 24px; width: 320px; }
+  button, a.btn { display: block; box-sizing: border-box; width: 320px; height: 56px; margin: 0 0 16px;
+    border: 0; border-radius: 10px; background: #2f6fde; color: #fff; font: 18px sans-serif;
+    text-align: center; line-height: 56px; text-decoration: none; cursor: pointer; }
+  #out { position: absolute; left: 380px; top: 24px; right: 24px; white-space: pre-wrap;
+    font: 16px monospace; background: #fff; border-radius: 10px; padding: 16px; min-height: 200px; }
+  #name { position: absolute; left: 24px; bottom: 24px; font: bold 28px sans-serif; color: #2f6fde; }
+</style>
+<div class="col">
+  <button id="badge" onclick="navigator.setAppBadge(3); log('setAppBadge(3)')">Set badge 3</button>
+  <button id="notify" onclick="notify()">Notify</button>
+  <button id="popup" onclick="window.open('popup.html', '_blank', 'width=420,height=300'); log('window.open popup.html')">Open same-site popup</button>
+  <a class="btn" id="ext" href="https://example.org/" target="_blank" onclick="log('external link')">Open external link</a>
+  <a class="btn" id="dl" download="chathub-test.txt" href="data:text/plain,hello%20from%20chathub" onclick="log('download')">Download</a>
+  <button id="clear" onclick="navigator.clearAppBadge(); log('clearAppBadge()')">Clear badge</button>
+</div>
+<div id="out"></div>
+<div id="name"></div>
+<script>
+  const out = document.getElementById('out');
+  const name = decodeURIComponent(location.hash.slice(1)) || 'web test';
+  document.getElementById('name').textContent = name;
+  document.title = name;
+  function log(s) { out.textContent += s + '\n'; }
+  log('Notification.permission = ' + Notification.permission);
+  log('Notification is shim: ' + (Notification.name === 'ChathubNotification'));
+  log('zoom = ' + (document.documentElement.style.zoom || '1'));
+  function notify() {
+    const n = new Notification('Lan', { body: 'Tối nay đi ăn không?' });
+    n.onclick = () => log('notification clicked -> page opened the chat');
+    log('new Notification("Lan")');
+  }
+</script>

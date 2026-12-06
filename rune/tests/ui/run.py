@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""End-to-end UI test of Chathub (Rune) without touching the desktop.
+
+Runs the release binary headless (Rune's `--realtime --script`) with:
+  - stand-in native apps: private copies of foot (Zalo, Telegram) and bash (a Slack that keeps
+    crashing), so Chathub can never mistake the user's own foot or shells for its apps;
+  - the local test page (tests/ui/web/index.html) as Messenger, WhatsApp and X, in a throwaway
+    Chromium profile;
+  - throwaway settings, no D-Bus (no notifications, portals or tray), CHATHUB_DESKTOP=log.
+Then checks the log, the saved settings, the screenshots, and that no process is left behind.
+
+  python3 -I tests/ui/run.py smoke [--lang vi] [--keep]
+  python3 -I tests/ui/run.py sleep
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent  # rune/
+BIN = ROOT / "target" / "release" / "chathub-rune"
+
+
+def fail(msg):
+    print(f"FAIL: {msg}")
+    return False
+
+
+def leftovers(tmp: Path):
+    """Processes still running from this test: our app copies, or a Chromium on our profile."""
+    found = []
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            exe = os.readlink(d / "exe")
+        except OSError:
+            exe = ""
+        try:
+            cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            continue
+        if exe.startswith(str(tmp)) or str(tmp) in cmd:
+            found.append(f"{d.name} {cmd[:120]}")
+    return found
+
+
+def stand_ins(tmp: Path, env: dict):
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    foot = shutil.which("foot")
+    bash = shutil.which("bash")
+    if not foot or not bash:
+        sys.exit("needs foot and bash")
+    for name, src in [("fake-zalo", foot), ("fake-telegram", foot), ("fake-slack", bash), ("fake-shell", bash)]:
+        shutil.copy2(src, bindir / name)
+    shell = bindir / "fake-shell"
+    env["CHATHUB_APP_ZALO"] = (
+        f'{bindir}/fake-zalo -T Zalo {shell} -c "echo Zalo stand-in, a foot terminal; exec {shell} --norc -i"'
+    )
+    env["CHATHUB_APP_TELEGRAM"] = (
+        f'{bindir}/fake-telegram -T "Telegram (2)" {shell} -c "echo Telegram stand-in; exec sleep 600"'
+    )
+    env["CHATHUB_APP_SLACK"] = f'{bindir}/fake-slack -c "echo slack: cannot open the profile >&2; exit 3"'
+
+
+def run(name: str, lang: str, keep: bool) -> bool:
+    script = HERE / f"{name}.json"
+    tmp = Path(tempfile.mkdtemp(prefix=f"chathub-ui-{name}-"))
+    out = ROOT / "tests" / "ui" / "shots" / (name if lang == "en" else f"{name}-{lang}")
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    page = (HERE / "web" / "index.html").as_uri()
+    env = dict(os.environ)
+    env.update(
+        {
+            "DBUS_SESSION_BUS_ADDRESS": "disabled:",
+            "CHATHUB_DESKTOP": "log",
+            "CHATHUB_LANGUAGE": lang,
+            "CHATHUB_SETTINGS": str(tmp / "settings.ini"),
+            "CHATHUB_WEB_PROFILE": str(tmp / "web"),
+            "CHATHUB_DOWNLOADS": str(tmp / "downloads"),
+            "CHATHUB_PROFILE_DIR": str(tmp / "profiles"),
+            "CHATHUB_WAYLAND_SOCKET": f"chathub-ui-{os.getpid()}",
+            "CHATHUB_INSTANCE_ID": f"dev.chathub.RuneTest{os.getpid()}",
+            "CHATHUB_WEB_MESSENGER": page + "#Messenger",
+            "CHATHUB_WEB_WHATSAPP": page + "#WhatsApp",
+            "CHATHUB_WEB_X": page + "#X",
+        }
+    )
+    stand_ins(tmp, env)
+    (tmp / "downloads").mkdir()
+    if name == "sleep":
+        # WhatsApp and X sleep after 3 s out of sight; the check runs every 0.5 s.
+        (tmp / "settings.ini").write_text("[whatsapp]\nhibernate=true\n[x]\nhibernate=true\n")
+        env["CHATHUB_HIBERNATE_MS"] = "3000"
+        env["CHATHUB_HIBERNATE_CHECK_MS"] = "500"
+    args = [str(BIN), "--realtime", "--script", str(script), "--size", "1200x800", "--scale", "1",
+            "--fps", "2", "--duration", "auto", "--out", str(out)]
+    print(f"[ui] {name} ({lang}): {' '.join(args)}")
+    start = time.time()
+    logfile = open(out / "log.txt", "wb")
+    proc = subprocess.Popen(args, env=env, stdout=logfile, stderr=subprocess.STDOUT)
+    commands = []
+    if name == "smoke":
+        # zalo-cli's commands, from another process while Chathub runs.
+        for at, cmd in [(9.0, "--state"), (9.5, "--stop"), (10.5, "--state"), (11.0, "--start")]:
+            time.sleep(max(0.0, start + at - time.time()))
+            r = subprocess.run([str(BIN), cmd, "telegram"], env=env, capture_output=True, timeout=30)
+            commands.append((cmd, r.returncode, r.stdout.decode().strip(), r.stderr.decode().strip()))
+            print(f"[ui] chathub-rune {cmd} telegram -> {r.returncode} {r.stdout.decode().strip()!r}")
+    try:
+        proc.wait(timeout=240)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    logfile.close()
+    log = (out / "log.txt").read_text(errors="replace")
+    print(f"[ui] exit {proc.returncode} after {time.time() - start:.1f}s, log in {out / 'log.txt'}")
+    time.sleep(1.0)
+    ok = proc.returncode == 0 or fail(f"exit code {proc.returncode}")
+    if name == "smoke":
+        got = [(c, rc, o) for c, rc, o, _ in commands]
+        # A stop is asynchronous: the reply may still say running; the next --state says stopped.
+        want = [("--state", 0, "running"), ("--state", 0, "stopped")]
+        stop_ok = commands[1][1] == 0 and commands[1][2] in ("running", "stopped")
+        if [got[0], got[2]] != want or not stop_ok or commands[3][1] != 0 or commands[3][2] not in ("starting", "running"):
+            ok = fail(f"control commands: {commands}")
+        else:
+            print(f"ok: --state/--stop/--start answered {[c[2] for c in commands]}")
+
+    left = leftovers(tmp)
+    if left:
+        ok = fail("processes left behind:\n  " + "\n  ".join(left))
+        for line in left:
+            try:
+                os.kill(int(line.split()[0]), 15)
+            except OSError:
+                pass
+
+    def expect(text, why):
+        nonlocal ok
+        if text not in log:
+            ok = fail(f"{why}: no {text!r} in the log")
+        else:
+            print(f"ok: {why}")
+
+    settings = (tmp / "settings.ini").read_text() if (tmp / "settings.ini").exists() else ""
+    if name == "smoke":
+        expect("[chathub] zalo window", "Zalo stand-in mapped")
+        expect("[chathub] telegram window", "Telegram stand-in mapped")
+        expect("[chathub] messenger window", "Messenger page mapped")
+        expect("[chathub] slack crashed", "Slack's crash loop detected")
+        expect("[desktop] open https://example.org/", "external link sent to the system browser")
+        done = "Đã tải xong" if lang == "vi" else "Download finished"
+        expect(f"{done}: chathub-test.txt", "download reported")
+        if not list((tmp / "downloads").glob("chathub-test*.txt")):
+            ok = fail("the download is not in the downloads folder")
+        else:
+            print("ok: file downloaded")
+        for key in ["lightMode=true", "splitRatio=0.3", "current=zalo"]:
+            if key not in settings:
+                ok = fail(f"settings lack {key!r}:\n{settings}")
+            else:
+                print(f"ok: settings saved {key}")
+    if name == "sleep":
+        expect("[chathub] whatsapp asleep", "WhatsApp fell asleep")
+        expect("[chathub] x asleep", "X fell asleep")
+        expect("want native=[\"zalo\", \"slack\", \"telegram\"] web=[\"messenger\"]", "asleep services stopped")
+        expect("[chathub] whatsapp window", "WhatsApp woke up when opened")
+
+    # Rune writes a frame every 1/fps s; keep the one at each mark, named after it.
+    marks = json.loads(script.read_text())
+    for m in marks:
+        if m["type"] != "mark" or m["name"] == "99-end":
+            continue
+        frame = out / f"frame_{int(round(m['t'] * 2)):04d}.png"
+        if frame.exists():
+            frame.rename(out / f"{m['name']}.png")
+        else:
+            ok = fail(f"no screenshot for mark {m['name']}")
+    for f in out.glob("frame_*.png"):
+        f.unlink()
+    if keep:
+        print(f"[ui] kept {tmp}")
+    else:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("PASS" if ok else "FAILED")
+    return ok
+
+
+def main():
+    args = sys.argv[1:]
+    names = [a for a in args if not a.startswith("--") and a not in ("vi", "en")] or ["smoke"]
+    lang = "vi" if "--lang" in args and args[args.index("--lang") + 1] == "vi" else "en"
+    keep = "--keep" in args
+    results = [run(n, lang, keep) for n in names]
+    sys.exit(0 if all(results) else 1)
+
+
+if __name__ == "__main__":
+    main()
