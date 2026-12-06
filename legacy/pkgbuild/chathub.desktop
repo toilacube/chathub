@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Chathub
+Comment=Telegram, Slack and Zalo apps with Messenger, WhatsApp and X in one window
+Comment[vi]=App Telegram, Slack, Zalo cùng Messenger, WhatsApp và X trong một cửa sổ
+Exec=chathub
+Icon=chathub
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=chat;zalo;slack;messenger;telegram;whatsapp;x;twitter;
+StartupWMClass=chathub

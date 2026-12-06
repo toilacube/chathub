@@ -1,0 +1,92 @@
+# Testing
+
+```sh
+bin/test               # unit tests, then every UI scenario
+bin/test unit          # unit tests only
+bin/test ui input      # the release build, then the scenarios named
+```
+
+CI (`.github/workflows/ci.yml`) builds and runs the unit tests on every pull
+request. The UI tests need a GPU, Chromium and foot, so they run locally.
+
+## Unit tests
+
+```sh
+DBUS_SESSION_BUS_ADDRESS=disabled: cargo test
+```
+
+They cover the settings model, layout, shortcuts, keymap, the Vietnamese
+catalog, the control socket, the supervisor's crash and hand-over rules, the
+browser's profile and URL handling, and the clipboard's MIME choice. With D-Bus
+disabled nothing reaches the desktop.
+
+## Headless UI tests
+
+`tests/ui/run.py` runs the release binary headless with Rune's
+`--realtime --script`: Rune drives its real input routing offscreen from a
+JSON script (clicks, keys, typing, input method text, marks) on the wall
+clock, and writes a screenshot at each mark to `tests/ui/shots/<scenario>/`.
+Nothing is shown on the desktop and the desktop's input is never used.
+
+Everything around Chathub is a stand-in:
+
+- **Desktop apps**: private copies of `foot` (Zalo, Telegram) and `bash` (a
+  Slack that keeps crashing) in a temp directory, so Chathub can never mistake
+  your own terminals for its apps.
+- **Web services**: `tests/ui/web/index.html` as Messenger, WhatsApp and X, in
+  a throwaway Chromium profile. The page sets badges, sends notifications,
+  opens a link, downloads a file and has a text field.
+- **Clipboard**: `tests/ui/fake_wl.py` replaces `wl-paste` and `wl-copy` with
+  a clipboard in a directory, so a test never reads or writes yours.
+- **Settings, downloads, profiles**: in a temp directory;
+  `CHATHUB_DESKTOP=log` logs notifications and links instead of showing them;
+  D-Bus is disabled.
+
+After the run the harness checks the log, the saved settings, the files the
+stand-ins wrote, and that no process is left behind.
+
+| Scenario | What it covers |
+| --- | --- |
+| `smoke` | Start, a web service, a badge from `setAppBadge`, a notification, an external link, a download, split view and dragging the divider, the context menu, open beside, a crashing app (exit code and stderr shown), settings, help, light mode, `Ctrl+1`, typing into an app, and `chathub --state/--stop/--start` from another process |
+| `smoke --lang vi` | The same in Vietnamese |
+| `sleep` | Two web services falling asleep after 3 s out of sight, waking one by clicking it, do not disturb |
+| `fit` | A zoomed web page fits its pane on a 2560×1440 monitor at 1.25× |
+| `input` | Copy in an app → desktop clipboard; copy on the desktop → `Ctrl+Shift+V` in foot and `Ctrl+V` in a web page; Vietnamese from the input method into foot and into a web page (preedit, then commit); an app that copied restarts and its copy still pastes |
+| `ime-v1` | Vietnamese into an Electron 22 window over text-input v1, as Zalo gets it |
+| `perf` | CPU and memory per phase, startup times, frame times ([performance.md](performance.md)) |
+
+```sh
+cargo build --release
+python3 -I tests/ui/run.py smoke [--lang vi] [--keep]
+python3 -I tests/ui/run.py sleep fit input ime-v1
+CHATHUB_TEST_SIZE=2048x1152 CHATHUB_TEST_SCALE=1.25 CHATHUB_PERF_FPS=60 python3 -I tests/ui/run.py perf
+```
+
+`--keep` leaves the temp directory for a look. `CHATHUB_BIN` points the
+harness at another binary.
+
+`ime-v1` needs an Electron 22 runtime: `CHATHUB_TEST_ELECTRON22`, or the one
+zalo-linux installs. The harness never runs that binary as it is (it would
+start Zalo): it stages a copy whose `resources/app` is the small test app in
+`tests/ui/v1app`. Without one the scenario is skipped.
+
+## Writing a scenario
+
+A script is a JSON list of timed events:
+
+```json
+[
+  {"t": 8.0, "type": "click", "x": 32, "y": 196},
+  {"t": 9.0, "type": "type", "text": "hello", "every": 0.05},
+  {"t": 10.0, "type": "key", "name": "v", "ctrl": true, "shift": true},
+  {"t": 11.0, "type": "ime", "preedit": "Việ", "cursor": [5, 5]},
+  {"t": 11.5, "type": "ime", "commit": "Việt"},
+  {"t": 12.0, "type": "mark", "name": "01-typed"},
+  {"t": 13.0, "type": "key", "name": "q", "ctrl": true},
+  {"t": 15.0, "type": "mark", "name": "99-end"}
+]
+```
+
+Add `tests/ui/<name>.json`, then its checks in `run()` in `tests/ui/run.py`.
+Coordinates are logical pixels in the 1200×800 window. Each `mark` keeps the
+frame at that time as `<name>.png`.

@@ -1,8 +1,11 @@
-/build/
-/tests/build/
+/target/
+/tests/ui/shots/
 /pkgbuild/pkg/
 /pkgbuild/src/
 *.pkg.tar.*
-/rune/target/
-/rune/tests/ui/shots/
 __pycache__/
+
+# The legacy Qt app
+/legacy/build/
+/legacy/pkgbuild/pkg/
+/legacy/pkgbuild/src/

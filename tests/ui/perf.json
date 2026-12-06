@@ -1,0 +1,14 @@
+[
+  {"t": 8.0, "type": "mark", "name": "01-native-idle"},
+  {"t": 16.0, "type": "click", "x": 600, "y": 400},
+  {"t": 16.5, "type": "type", "text": "seq 1 999999999", "every": 0.02},
+  {"t": 17.2, "type": "key", "name": "Enter"},
+  {"t": 22.0, "type": "mark", "name": "02-native-busy"},
+  {"t": 28.0, "type": "key", "name": "c", "ctrl": true},
+  {"t": 29.0, "type": "click", "x": 32, "y": 196},
+  {"t": 36.0, "type": "mark", "name": "03-web-idle"},
+  {"t": 41.0, "type": "key", "name": "\\", "ctrl": true},
+  {"t": 46.0, "type": "mark", "name": "04-split-idle"},
+  {"t": 51.0, "type": "key", "name": "q", "ctrl": true},
+  {"t": 56.0, "type": "mark", "name": "99-end"}
+]

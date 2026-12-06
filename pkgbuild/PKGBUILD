@@ -1,29 +1,41 @@
+# Builds the Chathub in this checkout (bin/install runs it). Rust comes from rust-toolchain.toml
+# through rustup.
 pkgname=chathub
-pkgver=0.1.0
-pkgrel=7
+pkgver=0.2.0
+pkgrel=1
 pkgdesc='Telegram, Slack and Zalo desktop apps with Messenger, WhatsApp and X in one window'
 arch=('x86_64' 'aarch64')
+url='https://github.com/toilacube/chathub'
 license=('MIT')
-depends=('qt6-base' 'qt6-declarative' 'qt6-webengine' 'qt6-wayland' 'qt6-svg' 'xdg-desktop-portal' 'wl-clipboard'
-         'wayland')
-# Zalo is built on this machine from its official installer (zalo-linux), so
-# it cannot come with Chathub; zalo-cli ships with it, matching its version.
+# Chromium runs the web services; wl-clipboard bridges the clipboard; libnotify (notify-send) and
+# xdg-utils (xdg-open) carry notifications and links to the desktop. Rune draws with Vulkan.
+depends=('chromium' 'wl-clipboard' 'libnotify' 'xdg-utils' 'wayland' 'libxkbcommon' 'vulkan-icd-loader'
+         'fontconfig' 'freetype2')
 optdepends=('zalo-linux: the Zalo app, zalo-cli and its Claude Code skills'
             'telegram-desktop: the Telegram app'
             'slack-desktop: the Slack app'
-            'nodejs: zalo-cli')
-makedepends=('gcc' 'make' 'wayland-protocols')
+            'fcitx5: typing Vietnamese and other input methods in the apps')
+makedepends=('rustup' 'git' 'pkgconf')
+conflicts=('chathub-qt')
+options=('!lto' '!debug')
 source=()
 sha256sums=()
 
 build() {
   cd "$startdir/.."
-  ./bin/build
+  export CARGO_TARGET_DIR="$startdir/../target"
+  cargo build --release --locked
+}
+
+check() {
+  cd "$startdir/.."
+  export CARGO_TARGET_DIR="$startdir/../target"
+  DBUS_SESSION_BUS_ADDRESS=disabled: cargo test --release --locked
 }
 
 package() {
   cd "$startdir/.."
-  install -Dm755 build/chathub "$pkgdir/usr/bin/chathub"
+  install -Dm755 target/release/chathub "$pkgdir/usr/bin/chathub"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$startdir/chathub.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/chathub.svg"
   install -Dm644 "$startdir/chathub.desktop" "$pkgdir/usr/share/applications/chathub.desktop"
