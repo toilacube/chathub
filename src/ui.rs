@@ -197,13 +197,7 @@ fn sidebar(s: &Hub, p: &Palette) -> El {
             &GEAR,
             s.overlay == Overlay::Settings,
             tr("Settings (Ctrl+,)"),
-            |s: &mut Hub| {
-                s.overlay = if s.overlay == Overlay::Settings {
-                    Overlay::None
-                } else {
-                    Overlay::Settings
-                };
-            },
+            |s: &mut Hub| s.toggle_settings(),
         ));
     col()
         .key("sidebar")
@@ -854,6 +848,7 @@ fn settings(s: &Hub, p: &Palette) -> El {
     .font(CAPTION)
     .color(p.text_dim)
     .wrap();
+    let (zalo, zalo_error) = zalo_cli(s, p);
     let body = col()
         .key("settings-body")
         .w_full()
@@ -865,10 +860,166 @@ fn settings(s: &Hub, p: &Palette) -> El {
         .child(general)
         .child(section_title(p, tr("Services")))
         .child(services)
-        .child(note);
+        .child(note)
+        .child(section_title(p, tr("Zalo CLI")))
+        .child(zalo)
+        .children(zalo_error);
     // Narrower than the window, so a half-screen window still shows its sides.
     let w = 760f32.min(s.size.0 as f32 - 32.0);
     overlay_frame(p, "settings", tr("Settings"), w, body)
+}
+
+lucide!(
+    CHECK,
+    "chathub-check",
+    r#"<path d="M20 6 9 17l-5-5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+
+/// A button in a card; a disabled one is dimmed and takes no clicks.
+fn button(
+    p: &Palette,
+    key: &str,
+    label: String,
+    primary: bool,
+    enabled: bool,
+    f: impl Fn(&mut Hub) + 'static,
+) -> El {
+    let (fill, hover, ink) = if primary {
+        (p.accent, p.accent.alpha(0.85), p.on_accent)
+    } else {
+        (p.surface_active, p.border, p.text)
+    };
+    let b = el()
+        .key(key.to_string())
+        .role("button")
+        .label(label.clone())
+        .h(30.0)
+        .px(12.0)
+        .radius(8.0)
+        .center()
+        .fill(fill)
+        .child(text(label).font(type_::LABEL).color(ink));
+    if enabled {
+        b.hover_fill(hover).on_press(f)
+    } else {
+        b.opacity(0.45)
+    }
+}
+
+/// The Zalo CLI card: what zalo-cli is, whether it, its skills and its MCP server are there,
+/// and the buttons that put them there. Then the last install's problems, if any.
+fn zalo_cli(s: &Hub, p: &Palette) -> (El, Option<El>) {
+    let z = &s.zalo;
+    let status = |key: &str, what: String, done: Option<String>, missing: String| {
+        let value = match done {
+            Some(v) => row()
+                .gap(6.0)
+                .center_y()
+                .child(icon(&CHECK, 14.0).color(p.accent))
+                .child(text(v).font(CAPTION).color(p.text)),
+            None => row().child(text(missing).font(CAPTION).color(p.text_dim)),
+        };
+        row()
+            .key(key.to_string())
+            .w_full()
+            .px(16.0)
+            .py(8.0)
+            .gap(16.0)
+            .center_y()
+            .justify_between()
+            .child(text(what).font(ROW_TITLE).color(p.text))
+            .child(value.key(format!("{key}-value")))
+    };
+    let cli_missing = if z.source.is_none() {
+        tr("Zalo for Linux is not installed")
+    } else {
+        tr("Not installed")
+    };
+    let mcp_label = if z.busy {
+        tr("Adding...")
+    } else {
+        tr("Add MCP server to Claude Code")
+    };
+    let copy_label = if z.copied > 0 {
+        tr("Copied")
+    } else {
+        tr("Copy example commands")
+    };
+    // A button whose work is done goes; one that waits for another step is dimmed.
+    let installed = z.cli_path.is_some() && z.skills_installed;
+    let buttons = row()
+        .w_full()
+        .px(16.0)
+        .py(12.0)
+        .gap(8.0)
+        .center_y()
+        .children((!installed).then(|| {
+            button(
+                p,
+                "zalo-install",
+                tr("Install zalo-cli and skills"),
+                true,
+                z.source.is_some() && !z.busy,
+                |s: &mut Hub| s.zalo.install(),
+            )
+        }))
+        .children((!z.mcp_registered || z.busy).then(|| {
+            button(
+                p,
+                "zalo-mcp",
+                mcp_label,
+                installed,
+                z.cli_path.is_some() && !z.busy,
+                |s: &mut Hub| s.add_zalo_mcp(),
+            )
+        }))
+        .child(button(
+            p,
+            "zalo-examples",
+            copy_label,
+            false,
+            true,
+            |s: &mut Hub| s.copy_zalo_examples(),
+        ));
+    let card = card(
+        p,
+        "set-zalo",
+        vec![
+            col().w_full().px(16.0).py(12.0).child(
+                text(tr("Read and send Zalo messages from the terminal or from Claude Code, through the Zalo in Chathub. zalo-cli opens Zalo here when it is not running."))
+                    .font(CAPTION)
+                    .color(p.text_dim)
+                    .wrap(),
+            ),
+            status(
+                "zalo-cli",
+                "zalo-cli".to_string(),
+                z.cli_path.as_ref().map(|c| c.display().to_string()),
+                cli_missing,
+            ),
+            status(
+                "zalo-skills",
+                tr("Claude Code skills"),
+                z.skills_installed.then(|| z.skills.join(", ")),
+                tr("Not installed"),
+            ),
+            status(
+                "zalo-mcp-server",
+                tr("Claude Code MCP server"),
+                z.mcp_registered.then(|| "zalo".to_string()),
+                tr("Not added"),
+            ),
+            buttons,
+        ],
+    );
+    let error = (!z.error.is_empty()).then(|| {
+        text(z.error.clone())
+            .key("zalo-error")
+            .font(CAPTION)
+            .color(p.badge)
+            .wrap()
+    });
+    (card, error)
 }
 
 fn zoom_control(p: &Palette, r: usize, zoom: f64) -> El {

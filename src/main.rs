@@ -25,6 +25,7 @@ mod textinput;
 mod theme;
 mod ui;
 mod web;
+mod zalotools;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -93,6 +94,8 @@ pub struct Hub {
     images: Option<rune::ImageCache>,
     /// Each service's icon for the sidebar: the installed app's, or the page's.
     pub icons: HashMap<String, rune::Image>,
+    /// zalo-cli, its skills and its MCP server, for the settings.
+    pub zalo: zalotools::ZaloTools,
 }
 
 impl Hub {
@@ -240,6 +243,70 @@ impl Hub {
         self.model.set_light_mode(on);
     }
 
+    pub fn toggle_settings(&mut self) {
+        if self.overlay == Overlay::Settings {
+            self.overlay = Overlay::None;
+        } else {
+            // zalo-cli may have been installed or removed since.
+            self.zalo.refresh();
+            self.overlay = Overlay::Settings;
+        }
+    }
+
+    pub fn add_zalo_mcp(&mut self) {
+        let Some(job) = self.zalo.start_mcp() else {
+            return;
+        };
+        let handle = self.handle.clone();
+        let _ = std::thread::Builder::new()
+            .name("zalo-mcp".into())
+            .spawn(move || {
+                let errors = job.run();
+                handle.update(move |s: &mut Hub, _| s.zalo.mcp_done(errors));
+            });
+    }
+
+    /// Puts zalo-cli's example commands on the desktop's clipboard.
+    pub fn copy_zalo_examples(&mut self) {
+        let copy = std::env::var("CHATHUB_WL_COPY")
+            .ok()
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or_else(|| "wl-copy".into());
+        let argv = apps::split_command(&copy);
+        let mut cmd = std::process::Command::new(&argv[0]);
+        cmd.args(&argv[1..])
+            .args(["--type", "text/plain;charset=utf-8"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("[chathub] {}: {e}", argv[0]);
+                return;
+            }
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = std::io::Write::write_all(&mut stdin, zalotools::EXAMPLES.as_bytes());
+        }
+        // wl-copy forks to serve the copy; this is its parent, gone at once.
+        clipboard::reap_within(child, Duration::from_secs(5));
+        // "Copied" for 2 s after the latest click.
+        self.zalo.copied += 1;
+        let shown = self.zalo.copied;
+        let handle = self.handle.clone();
+        let _ = std::thread::Builder::new()
+            .name("zalo-examples".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                handle.update(move |s: &mut Hub, _| {
+                    if s.zalo.copied == shown {
+                        s.zalo.copied = 0;
+                    }
+                });
+            });
+    }
+
     pub fn quit(&mut self) {
         if self.compositor_running {
             // The compositor stops the apps and the browser, then quits the app (`quit_done`).
@@ -278,13 +345,7 @@ impl Hub {
             }
             Action::DoNotDisturb => self.toggle_dnd(),
             Action::LightMode => self.toggle_light(),
-            Action::Settings => {
-                self.overlay = if self.overlay == Overlay::Settings {
-                    Overlay::None
-                } else {
-                    Overlay::Settings
-                }
-            }
+            Action::Settings => self.toggle_settings(),
             Action::Help => {
                 self.overlay = if self.overlay == Overlay::Help {
                     Overlay::None
@@ -990,6 +1051,7 @@ fn main() {
         app = app.windowless();
     }
     let handle = app.handle();
+    let zalo = zalotools::ZaloTools::new(env.clone());
     let start = Start {
         rx,
         apps: apps::apps(&env),
@@ -1020,6 +1082,7 @@ fn main() {
         comp_done: Arc::new((Mutex::new(false), Condvar::new())),
         images: None,
         icons: HashMap::new(),
+        zalo,
     })
     .run();
 }

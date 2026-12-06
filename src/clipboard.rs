@@ -214,7 +214,7 @@ fn list_types(paste: &[String]) -> Vec<String> {
 
 /// Waits for a helper on a thread, killing it if it outlives `limit` (a client that never reads
 /// its pipe must not keep a wl-paste around).
-fn reap_within(mut child: Child, limit: Duration) {
+pub fn reap_within(mut child: Child, limit: Duration) {
     let _ = std::thread::Builder::new()
         .name("clipboard-reap".into())
         .spawn(move || {
