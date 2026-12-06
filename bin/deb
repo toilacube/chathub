@@ -4,6 +4,7 @@
 # it was built against or newer. Needs build-essential, pkg-config, libxkbcommon-dev,
 # libwayland-dev, libfontconfig1-dev and rustup.
 set -eu
+umask 022
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
@@ -21,6 +22,7 @@ install -Dm644 LICENSE "$stage/usr/share/doc/chathub/copyright"
 
 # The newest glibc symbol the binary uses is the oldest libc6 it runs on.
 glibc="$(objdump -T "$stage/usr/bin/chathub" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1 | cut -d_ -f2)"
+[ -n "$glibc" ] || { echo "bin/deb: no GLIBC symbols in the binary" >&2; exit 1; }
 size="$(du -ks "$stage/usr" | cut -f1)"
 mkdir -p "$stage/DEBIAN"
 sed -e "s/@VERSION@/$version/" -e "s/@ARCH@/$arch/" -e "s/@SIZE@/$size/" -e "s/@GLIBC@/$glibc/" \

@@ -171,8 +171,8 @@ pub fn apps(env: &Env) -> Vec<App> {
         if let Some(name) = app.program.strip_prefix(&format!("{SNAP_BIN}/")) {
             app.snap = true;
             app.exe = match name {
-                "telegram-desktop" => "/telegram-desktop/**/telegram-desktop".into(),
-                "slack" => "/slack/**/slack".into(),
+                "telegram-desktop" => "/snap/telegram-desktop/**/telegram-desktop".into(),
+                "slack" => "/snap/slack/**/slack".into(),
                 _ => String::new(),
             };
         }
@@ -190,7 +190,7 @@ pub fn apps(env: &Env) -> Vec<App> {
         app.missing.clear();
         app.exe.clear();
         app.quit_args.clear();
-        app.snap = app.program.starts_with(&format!("{SNAP_BIN}/"));
+        app.snap = crate::web::snap_name(&app.program).is_some();
     }
     out
 }
@@ -378,14 +378,17 @@ mod tests {
     #[test]
     fn knows_snaps() {
         // The snaps' binaries, as /proc/<pid>/exe shows them on Ubuntu 24.04.
-        let telegram = "/telegram-desktop/**/telegram-desktop";
+        let telegram = "/snap/telegram-desktop/**/telegram-desktop";
         let at = "/snap/telegram-desktop/7200/usr/bin/telegram-desktop";
         assert!(exe_matches_path(telegram, at));
+        let slack = "/snap/slack/**/slack";
         assert!(exe_matches_path(
-            "/slack/**/slack",
+            slack,
             "/snap/slack/271/usr/lib/slack/slack"
         ));
         assert!(!exe_matches_path(telegram, "/usr/bin/snap"));
+        // Not someone's own build in a folder of the same name.
+        assert!(!exe_matches_path(slack, "/opt/slack/slack"));
         // A command from the environment is a snap when it is one of /snap/bin's.
         let mut env = Env::new();
         env.insert("HOME".into(), "/nonexistent".into());
