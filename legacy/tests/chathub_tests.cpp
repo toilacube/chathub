@@ -85,10 +85,10 @@ private slots:
 
     void readsSlackTitles()
     {
-        const auto state = ServiceModel::parseTitle("general (Channel) - dsAI - 3 new items - Slack");
+        const auto state = ServiceModel::parseTitle("general (Channel) - Acme - 3 new items - Slack");
         QCOMPARE(state.count, 3);
         QVERIFY(state.attention);
-        QCOMPARE(ServiceModel::parseTitle("general (Channel) - dsAI - 1 new item - Slack").count, 1);
+        QCOMPARE(ServiceModel::parseTitle("general (Channel) - Acme - 1 new item - Slack").count, 1);
         QVERIFY(!ServiceModel::parseTitle("Q3 - 2024 plans - Slack").attention);
     }
 

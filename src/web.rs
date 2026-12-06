@@ -875,7 +875,10 @@ mod tests {
     fn reads_the_icons_base64() {
         assert_eq!(base64("aGVsbG8=").as_deref(), Some(&b"hello"[..]));
         assert_eq!(base64("aGk").as_deref(), Some(&b"hi"[..]));
-        assert_eq!(base64("iVBORw0KGgo=").as_deref(), Some(&b"\x89PNG\r\n\x1a\n"[..]));
+        assert_eq!(
+            base64("iVBORw0KGgo=").as_deref(),
+            Some(&b"\x89PNG\r\n\x1a\n"[..])
+        );
         assert_eq!(base64("").as_deref(), Some(&b""[..]));
         assert_eq!(base64("a"), None);
         assert_eq!(base64("a*bc"), None);

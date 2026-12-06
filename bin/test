@@ -11,6 +11,12 @@ export DBUS_SESSION_BUS_ADDRESS=disabled:
 
 what="${1:-all}"
 [ $# -gt 0 ] && shift
+usage() { echo "usage: bin/test [all | unit | ui [scenario...]]" >&2; exit 2; }
+case "$what" in
+    ui) ;;
+    all|unit) [ $# -eq 0 ] || usage ;;
+    *) usage ;;
+esac
 
 if [ "$what" = all ] || [ "$what" = unit ]; then
     cargo test --locked

@@ -74,7 +74,7 @@ ServiceModel::ServiceModel(const QString &settingsPath, const QString &userAgent
 
 // Telegram (web and desktop), Discord and X put their count in parentheses ("Telegram (3)",
 // "(3) Home / X") and mark unread without a count with a leading bullet;
-// Slack writes "general - dsAI - 3 new items - Slack". Services that report
+// Slack writes "general - Acme - 3 new items - Slack". Services that report
 // an app badge don't need this.
 UnreadState ServiceModel::parseTitle(const QString &title) {
     static const QRegularExpression counted(R"(\((\d+)\+?\))");

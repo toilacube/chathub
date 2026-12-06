@@ -147,7 +147,10 @@ impl TextInputs {
         for ti in &self.v3 {
             let d = ti.data::<Mutex<V3>>().unwrap().lock().unwrap();
             if d.current.enabled && alive(&d.entered).as_ref() == Some(focus) {
-                return Some(Field { surface: focus.clone(), rect: d.current.rect });
+                return Some(Field {
+                    surface: focus.clone(),
+                    rect: d.current.rect,
+                });
             }
         }
         for ti in self.v1.iter().rev() {
@@ -155,7 +158,10 @@ impl TextInputs {
             if d.entered
                 && let Some(surface) = alive(&d.surface)
             {
-                return Some(Field { surface, rect: d.rect });
+                return Some(Field {
+                    surface,
+                    rect: d.rect,
+                });
             }
         }
         None
@@ -181,7 +187,11 @@ impl TextInputs {
                     return;
                 }
                 if !text.is_empty() {
-                    ti.preedit_styling(0, text.len() as u32, zwp_text_input_v1::PreeditStyle::Underline);
+                    ti.preedit_styling(
+                        0,
+                        text.len() as u32,
+                        zwp_text_input_v1::PreeditStyle::Underline,
+                    );
                     ti.preedit_cursor(b as i32);
                 }
                 ti.preedit_string(d.serial, text.to_string(), text.to_string());
@@ -212,7 +222,10 @@ impl TextInputs {
         let client = client_of(&field.surface);
         for ti in &self.v3 {
             let mut d = ti.data::<Mutex<V3>>().unwrap().lock().unwrap();
-            if d.current.enabled && alive(&d.entered).as_ref() == Some(&field.surface) && client_of(ti) == client {
+            if d.current.enabled
+                && alive(&d.entered).as_ref() == Some(&field.surface)
+                && client_of(ti) == client
+            {
                 return f(Ti::V3(ti, &mut d));
             }
         }
@@ -238,7 +251,14 @@ enum Ti<'a> {
 // ---- v3 ----
 
 impl GlobalDispatch<ZwpTextInputManagerV3, ()> for Hub {
-    fn bind(_: &mut Hub, _: &DisplayHandle, _: &Client, resource: New<ZwpTextInputManagerV3>, _: &(), init: &mut DataInit<'_, Hub>) {
+    fn bind(
+        _: &mut Hub,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<ZwpTextInputManagerV3>,
+        _: &(),
+        init: &mut DataInit<'_, Hub>,
+    ) {
         init.init(resource, ());
     }
 }
@@ -281,10 +301,18 @@ impl Dispatch<ZwpTextInputV3, Mutex<V3>> for Hub {
         match request {
             Request::Enable => {
                 // Enable resets the state to its defaults, then applies what follows.
-                d.pending = V3State { enabled: true, rect: None };
+                d.pending = V3State {
+                    enabled: true,
+                    rect: None,
+                };
             }
             Request::Disable => d.pending.enabled = false,
-            Request::SetCursorRectangle { x, y, width, height } => d.pending.rect = Some((x, y, width, height)),
+            Request::SetCursorRectangle {
+                x,
+                y,
+                width,
+                height,
+            } => d.pending.rect = Some((x, y, width, height)),
             Request::Commit => {
                 d.commits = d.commits.wrapping_add(1);
                 let was = d.current;
@@ -310,7 +338,14 @@ impl Dispatch<ZwpTextInputV3, Mutex<V3>> for Hub {
 // ---- v1 ----
 
 impl GlobalDispatch<ZwpTextInputManagerV1, ()> for Hub {
-    fn bind(_: &mut Hub, _: &DisplayHandle, _: &Client, resource: New<ZwpTextInputManagerV1>, _: &(), init: &mut DataInit<'_, Hub>) {
+    fn bind(
+        _: &mut Hub,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<ZwpTextInputManagerV1>,
+        _: &(),
+        init: &mut DataInit<'_, Hub>,
+    ) {
         init.init(resource, ());
     }
 }
@@ -375,7 +410,12 @@ impl Dispatch<ZwpTextInputV1, Mutex<V1>> for Hub {
                     hub.text_input_changed();
                 }
             }
-            Request::SetCursorRectangle { x, y, width, height } => {
+            Request::SetCursorRectangle {
+                x,
+                y,
+                width,
+                height,
+            } => {
                 let rect = Some((x, y, width, height));
                 if d.rect != rect {
                     d.rect = rect;

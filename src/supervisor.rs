@@ -583,7 +583,9 @@ fn wrapper_dir() -> Option<&'static std::path::Path> {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from)?;
         let log = std::env::var("CHATHUB_DESKTOP").is_ok_and(|v| v == "log");
         // Its own directory: a test run never rewrites the wrapper a real Chathub's apps use.
-        let dir = runtime.join("chathub-rune").join(if log { "bin-log" } else { "bin" });
+        let dir = runtime
+            .join("chathub-rune")
+            .join(if log { "bin-log" } else { "bin" });
         let script = if log {
             "#!/bin/sh\n# Written by Chathub (CHATHUB_DESKTOP=log): links are only printed.\n\
              echo \"[desktop] app opens $*\" >&2\n"
@@ -593,7 +595,10 @@ fn wrapper_dir() -> Option<&'static std::path::Path> {
             let real = std::env::var_os("PATH")
                 .into_iter()
                 .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-                .filter(|d| !d.starts_with(runtime.join("chathub-rune")) && !d.starts_with(runtime.join("chathub")))
+                .filter(|d| {
+                    !d.starts_with(runtime.join("chathub-rune"))
+                        && !d.starts_with(runtime.join("chathub"))
+                })
                 .map(|d| d.join("xdg-open"))
                 .find(|f| f.is_file())?;
             format!(
@@ -725,6 +730,19 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let slack = dir.join("slack");
         std::fs::copy("/usr/bin/sleep", &slack).unwrap();
+        // A child another test forked during the copy holds it open for writing until its exec,
+        // and running it fails with "text file busy" until then; once it runs, it always will.
+        let runs = (0..200).any(|_| match Command::new(&slack).arg("0").status() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                false
+            }
+            r => {
+                r.unwrap();
+                true
+            }
+        });
+        assert!(runs, "the copied sleep is still busy after 2 s");
         let mut env = Env::new();
         env.insert("HOME".into(), home.to_string_lossy().into());
         (

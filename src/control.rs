@@ -190,6 +190,16 @@ mod tests {
         // A stale socket (nothing listens) is replaced; a plain file is left alone.
         let stale = format!("{socket}-stale");
         drop(UnixListener::bind(path(&stale)).unwrap());
+        // A child another test is starting can hold the listener until its exec (fork copies
+        // the fd): wait until the socket is really dead, as a crashed Chathub's would be.
+        let dead = (0..200).any(|_| match UnixStream::connect(path(&stale)) {
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => true,
+            _ => {
+                std::thread::sleep(Duration::from_millis(10));
+                false
+            }
+        });
+        assert!(dead, "the dropped listener still accepts after 2 s");
         let again = serve(&stale, |_| "ok".into()).unwrap();
         assert_eq!(send(&stale, &["--state".into(), "zalo".into()]), 0);
         again.remove();

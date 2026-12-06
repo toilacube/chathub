@@ -1494,7 +1494,9 @@ impl Hub {
             return;
         };
         // Gone before its copy came back from the desktop: wait for that echo.
-        if self.dh.backend_handle().get_client_data(client).is_ok() || self.copy_on_desktop.is_empty() {
+        if self.dh.backend_handle().get_client_data(client).is_ok()
+            || self.copy_on_desktop.is_empty()
+        {
             return;
         }
         self.copied_in = None;
@@ -1509,7 +1511,12 @@ impl SelectionHandler for Hub {
 
     /// An app copied: its copy goes to the desktop too, once Smithay has made it the selection
     /// (it calls this just before; the next tick reads it).
-    fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
+    fn new_selection(
+        &mut self,
+        ty: SelectionTarget,
+        source: Option<SelectionSource>,
+        _seat: Seat<Self>,
+    ) {
         if ty != SelectionTarget::Clipboard || self.clipboard.is_none() {
             return;
         }
@@ -1523,7 +1530,14 @@ impl SelectionHandler for Hub {
     }
 
     /// An app pastes the desktop's copy.
-    fn send_selection(&mut self, ty: SelectionTarget, mime_type: String, fd: std::os::fd::OwnedFd, _seat: Seat<Self>, _: &()) {
+    fn send_selection(
+        &mut self,
+        ty: SelectionTarget,
+        mime_type: String,
+        fd: std::os::fd::OwnedFd,
+        _seat: Seat<Self>,
+        _: &(),
+    ) {
         if let (SelectionTarget::Clipboard, Some(bridge)) = (ty, self.clipboard.as_ref()) {
             eprintln!("[clipboard] paste in an app: {mime_type}");
             bridge.paste_into(&mime_type, fd);

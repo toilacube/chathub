@@ -83,7 +83,7 @@ CLK_TCK = os.sysconf("SC_CLK_TCK")
 
 
 def tree(root: int):
-    """`root` and its descendants: {pid: (ppid, exe, cpu ticks)}."""
+    """`root` and its descendants: {pid: (ppid, exe, cpu ticks, start time)}."""
     procs = {}
     for d in Path("/proc").iterdir():
         if not d.name.isdigit():
@@ -94,7 +94,7 @@ def tree(root: int):
             exe = os.readlink(d / "exe")
         except (OSError, ValueError):
             continue
-        procs[int(d.name)] = (int(fields[1]), exe, int(fields[11]) + int(fields[12]))
+        procs[int(d.name)] = (int(fields[1]), exe, int(fields[11]) + int(fields[12]), int(fields[19]))
     keep, todo = {}, [root]
     while todo:
         p = todo.pop()
@@ -114,24 +114,27 @@ def pss_kib(pid: int) -> int:
     return 0
 
 
-def group(pid: int, root: int, exe: str) -> str:
+def group(pid: int, root: int, exe: str) -> str | None:
     if pid == root:
         return "chathub"
     if "chromium" in exe or "chrome" in exe:
         return "chromium"
+    if "python" in Path(exe).name:
+        return None  # the harness's fake wl-paste/wl-copy: not a cost of the apps
     return "apps"
 
 
 class Sampler:
-    """Samples Chathub's process tree while a scenario runs: CPU time and PSS per group
-    (Chathub itself, Chromium, the stand-in apps), and when log lines first appear."""
+    """Samples Chathub's process tree while a scenario runs: CPU time per process and PSS per
+    group (Chathub itself, Chromium, the stand-in apps), and when log lines first appear."""
 
     GROUPS = ("chathub", "chromium", "apps")
 
     def __init__(self, proc, log: Path, start: float, watch):
         import threading
         self.proc, self.log, self.start, self.watch = proc, log, start, watch
-        self.samples = []  # (t, {group: ticks}, {group: pss KiB}, {group: processes})
+        # (t, {(pid, start time): (group, ticks)}, {group: PSS KiB} or None)
+        self.samples = []
         self.seen = {}
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
@@ -145,17 +148,17 @@ class Sampler:
                 if w not in self.seen and w in text:
                     self.seen[w] = t
             # PSS costs a walk of every mapping: once a second is enough.
-            procs = tree(self.proc.pid)
-            ticks = {g: 0 for g in self.GROUPS}
-            pss = {g: 0 for g in self.GROUPS}
-            count = {g: 0 for g in self.GROUPS}
-            for pid, (_, exe, cpu) in procs.items():
+            with_pss = n % 4 == 0
+            ticks, pss = {}, {g: 0 for g in self.GROUPS}
+            for pid, (_, exe, cpu, started) in tree(self.proc.pid).items():
                 g = group(pid, self.proc.pid, exe)
-                ticks[g] += cpu
-                count[g] += 1
-                if n % 4 == 0:
+                if g is None:
+                    continue
+                # Keyed by start time too: a pid used again is another process.
+                ticks[(pid, started)] = (g, cpu)
+                if with_pss:
                     pss[g] += pss_kib(pid)
-            self.samples.append((t, ticks, pss if n % 4 == 0 else None, count))
+            self.samples.append((t, ticks, pss if with_pss else None))
             n += 1
             time.sleep(0.25)
 
@@ -164,17 +167,28 @@ class Sampler:
         inside = [s for s in self.samples if a <= s[0] <= b]
         if len(inside) < 2:
             return None
-        (t0, k0, _, _), (t1, k1, _, c1) = inside[0], inside[-1]
+        t0, t1 = inside[0][0], inside[-1][0]
+        # Each process's ticks from its first to its last sample in the window; one started
+        # inside it counts from zero. One that exits loses at most its last 0.25 s.
+        first, last = {}, {}
+        for _, ticks, _ in inside:
+            for key, (g, cpu) in ticks.items():
+                first.setdefault(key, (g, cpu if key in inside[0][1] else 0))
+                last[key] = (g, cpu)
+        used = {g: 0 for g in self.GROUPS}
+        for key, (g, cpu) in last.items():
+            used[g] += cpu - first[key][1]
         out = {}
         for g in self.GROUPS:
             mem = [s[2][g] for s in inside if s[2]]
-            # A process that exits inside the window takes its ticks along: clamp at zero.
-            cpu = max(0, k1[g] - k0[g]) / CLK_TCK / (t1 - t0) * 100
-            out[g] = {"cpu_pct": round(cpu, 1), "pss_mib": round(sum(mem) / len(mem) / 1024, 1) if mem else None,
-                      "processes": c1[g]}
+            out[g] = {"cpu_pct": round(used[g] / CLK_TCK / (t1 - t0) * 100, 1),
+                      "pss_mib": round(sum(mem) / len(mem) / 1024, 1) if mem else None,
+                      "processes": sum(1 for gg, _ in inside[-1][1].values() if gg == g)}
         return out
 
 
+# The phases of perf.json (keep the two in step): from a little after each step settles to
+# just before the next one.
 PERF_WINDOWS = [
     ("desktop app on screen, idle", 9.0, 16.0),
     ("desktop app printing non-stop (seq)", 19.0, 27.5),
@@ -185,7 +199,7 @@ PERF_EVENTS = ["[comp] listening", "[chathub] telegram window", "[chathub] zalo 
                "[chathub] messenger window", "[chathub] x window", "[chathub] messenger icon"]
 
 
-def perf_report(sampler: Sampler, log: str, out: Path, size: str, scale: str) -> str:
+def perf_report(sampler: Sampler, log: str, out: Path, size: str, scale: str, fps: str) -> tuple[str, list]:
     rows = []
     for name, a, b in PERF_WINDOWS:
         w = sampler.window(a, b)
@@ -197,12 +211,9 @@ def perf_report(sampler: Sampler, log: str, out: Path, size: str, scale: str) ->
         if shutil.which("strip") and subprocess.run(["strip", "-o", f"{d}/c", str(BIN)]).returncode == 0:
             stripped = os.path.getsize(f"{d}/c")
     peak = {g: max((s[2][g] for s in sampler.samples if s[2]), default=0) for g in Sampler.GROUPS}
-    data = {"size": size, "scale": scale, "windows": dict(rows), "events_s": sampler.seen,
+    data = {"size": size, "scale": scale, "fps": fps, "windows": dict(rows), "events_s": sampler.seen,
             "peak_pss_mib": {g: round(v / 1024, 1) for g, v in peak.items()},
             "binary_bytes": os.path.getsize(BIN), "binary_stripped_bytes": stripped, "rune": stats}
-    (out / "report.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
-    fps = os.environ.get("CHATHUB_PERF_FPS", "2")
-    data["fps"] = fps
     (out / "report.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
     md = [f"Window {size} at scale {scale}, headless at {fps} frames a second; 3 web services on the local test page, Telegram and Zalo "
           "stand-ins (foot), a Slack stand-in that keeps crashing.", "",
@@ -220,7 +231,7 @@ def perf_report(sampler: Sampler, log: str, out: Path, size: str, scale: str) ->
            + (f"{stripped / 1e6:.1f} MB stripped." if stripped else "strip unavailable."), "",
            "Rune's own frame statistics:", "", "```", *stats, "```"]
     (out / "report.md").write_text("\n".join(md) + "\n")
-    return "\n".join(md)
+    return "\n".join(md), rows
 
 
 def electron_runtime(electron: Path, app: Path, dest: Path) -> Path:
@@ -448,8 +459,9 @@ def run(name: str, lang: str, keep: bool) -> bool:
         sampler.thread.join(timeout=5)
         expect("[chathub] zalo window", "Zalo stand-in mapped")
         expect("[chathub] messenger window", "Messenger page mapped")
-        print(perf_report(sampler, log, out, size, scale))
-        missing = [w for w, _, _ in PERF_WINDOWS if w not in json.loads((out / "report.json").read_text())["windows"]]
+        text, rows = perf_report(sampler, log, out, size, scale, fps)
+        print(text)
+        missing = [w for w, _, _ in PERF_WINDOWS if w not in dict(rows)]
         if missing:
             ok = fail(f"no samples for {missing}")
 

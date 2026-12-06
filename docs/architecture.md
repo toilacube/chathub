@@ -1,6 +1,10 @@
 # Architecture
 
-Chathub is one process with two main threads, plus the processes it hosts.
+Chathub is one process with two main threads (the UI and the compositor),
+several helper threads (among them the control socket, Chromium's launch and
+DevTools pipe, the apps' output and exit, timers, clipboard reads and writes,
+notifications and links), and the
+processes it hosts.
 
 ```
 chathub (one process)
@@ -88,6 +92,10 @@ links that leave the service and downloads come from CDP events. A service
 that sleeps or is turned off has its window closed; the browser stays up while
 any service needs it.
 
+Known issue: a link that opens in a new window (`target="_blank"`) maps a blank
+Chromium window for a moment before its address is known and Chathub closes it;
+a click in that moment can go to that window and be lost.
+
 ## Input method
 
 Chathub's own window takes the desktop's input method (fcitx5) through Rune's
@@ -105,6 +113,8 @@ the desktop becomes the compositor's selection (its MIME types only, no data
 copied); an app that pastes gets the bytes from `wl-paste --type` straight
 into its pipe. A copy in an app is read once (its image if it has one, else its
 text, up to 64 MiB) and handed to `wl-copy`; the echo of that copy is ignored.
+If the app that copied quits, restarts or falls asleep, its copy on the desktop
+becomes the compositor's selection, so the other apps can still paste it.
 
 ## Control socket
 

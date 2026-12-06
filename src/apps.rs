@@ -256,7 +256,9 @@ mod tests {
         let h = home.to_string_lossy().to_string();
         write(&format!("{h}/.local/share/telegram/Telegram/Telegram"));
         write(&format!("{h}/.local/share/slack-desktop/slack"));
-        write(&format!("{h}/.local/share/icons/hicolor/512x512/apps/slack.png"));
+        write(&format!(
+            "{h}/.local/share/icons/hicolor/512x512/apps/slack.png"
+        ));
         let mut env = Env::new();
         env.insert("HOME".into(), h.clone());
         env.insert("XDG_DATA_HOME".into(), format!("{h}/elsewhere"));
@@ -280,8 +282,7 @@ mod tests {
             format!("{h}/.local/share/icons/hicolor/512x512/apps/slack.png")
         );
         assert!(
-            found["zalo"].icon.is_empty()
-                || found["zalo"].icon.starts_with("/usr/share/"),
+            found["zalo"].icon.is_empty() || found["zalo"].icon.starts_with("/usr/share/"),
             "{}",
             found["zalo"].icon
         );

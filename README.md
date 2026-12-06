@@ -57,7 +57,9 @@ bin/install        # builds the chathub package and installs it with pacman
 ```
 
 It needs `chromium`, `wl-clipboard`, `libnotify`, `xdg-utils` and a Vulkan
-driver; `rustup` builds it with the toolchain pinned in `rust-toolchain.toml`.
+driver; `rustup` builds it with the toolchain pinned in `rust-toolchain.toml`
+(pacman offers to replace Arch's `rust` package with `rustup`, which provides
+the same `cargo`).
 
 Other distributions: install Rust with rustup, Chromium, wl-clipboard,
 libnotify and xdg-utils, then
@@ -110,7 +112,7 @@ the legacy Qt app's). Environment variables:
 | `CHATHUB_SETTINGS` | `~/.config/chathub-rune/settings.ini` | settings file |
 | `CHATHUB_WEB_PROFILE` | `~/.local/share/chathub-rune/web` | Chromium user data directory |
 | `CHATHUB_DOWNLOADS` | `~/Downloads` | where downloads land |
-| `CHATHUB_CHROMIUM` | `/usr/lib/chromium/chromium` | browser binary |
+| `CHATHUB_CHROMIUM` | `/usr/lib/chromium/chromium`, else `/usr/lib/chromium-browser/chromium-browser`, else `chromium` on `PATH` | browser binary (the `/usr/lib` binaries run directly, so `chromium-flags.conf` stays out) |
 | `CHATHUB_WEB_FLAGS` | none | extra Chromium switches, e.g. `--disable-gpu` |
 | `CHATHUB_WEB_<ID>` | the service's site | web address of `MESSENGER`, `WHATSAPP` or `X` |
 | `CHATHUB_APP_<ID>` | the installed app | `"program args"` for `TELEGRAM`, `SLACK` or `ZALO` |
@@ -127,12 +129,15 @@ the legacy Qt app's). Environment variables:
 
 ## Performance
 
-On a desktop Intel Core Ultra 5 with its integrated GPU, a 2560×1440 monitor
-at 1.25×, three web services and two desktop apps open: Chathub itself uses
-about 3% of one core and 270 MiB at rest, Chromium 230 MiB for all three test
-pages, and a frame takes 0.4 ms of CPU (p50). An app redrawing its whole
-window non-stop costs about one core, because client buffers are still copied
-on the CPU. Measurements, method and known costs:
+Measured headless at 60 fps with stand-in apps and local test pages, on a
+desktop Intel Core Ultra 5 with its integrated GPU, a 2048×1152 window at 1.25×
+(a full 2560×1440 monitor), three web services and two desktop apps open:
+Chathub itself uses
+about 2.5% of one core and 270 MiB at rest, Chromium 230 MiB for all three
+test pages, and a frame takes 0.3 ms of CPU (p50). At 2 fps in a 1200×800
+window, closer to a window at rest, Chathub idles at 0.2–0.3%. An app redrawing
+its whole window non-stop costs about 1–1.4 cores at 2560×1440 (10% at
+1200×800), because client buffers are still copied on the CPU. Measurements, method and known costs:
 [docs/performance.md](docs/performance.md).
 
 ## Documentation

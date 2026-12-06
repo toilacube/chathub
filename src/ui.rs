@@ -68,7 +68,7 @@ macro_rules! lucide {
     };
 }
 
-// Lucide icons, as the Qt app's src/icons.
+// Lucide icons, as the Qt app's legacy/src/icons.
 lucide!(
     SPLIT,
     "chathub-split",
@@ -225,10 +225,7 @@ fn service_button(
 ) -> El {
     // The app's or page's icon on a plain tile, as in the Qt app; its letter on its colour until
     // the icon is there.
-    let icon = s
-        .icons
-        .get(svc.spec.id)
-        .filter(|i| i.size().is_some());
+    let icon = s.icons.get(svc.spec.id).filter(|i| i.size().is_some());
     let tile_color = match icon {
         Some(_) if current || beside => p.surface_active,
         Some(_) => p.surface,

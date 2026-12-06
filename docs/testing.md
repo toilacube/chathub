@@ -51,7 +51,7 @@ stand-ins wrote, and that no process is left behind.
 | `smoke --lang vi` | The same in Vietnamese |
 | `sleep` | Two web services falling asleep after 3 s out of sight, waking one by clicking it, do not disturb |
 | `fit` | A zoomed web page fits its pane on a 2560×1440 monitor at 1.25× |
-| `input` | Copy in an app → desktop clipboard; copy on the desktop → `Ctrl+Shift+V` in foot and `Ctrl+V` in a web page; Vietnamese from the input method into foot and into a web page (preedit, then commit) |
+| `input` | Copy in an app → desktop clipboard; copy on the desktop → `Ctrl+Shift+V` in foot and `Ctrl+V` in a web page; Vietnamese from the input method into foot and into a web page (preedit, then commit); an app that copied restarts and its copy still pastes |
 | `ime-v1` | Vietnamese into an Electron 22 window over text-input v1, as Zalo gets it |
 | `perf` | CPU and memory per phase, startup times, frame times ([performance.md](performance.md)) |
 

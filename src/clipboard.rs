@@ -71,7 +71,10 @@ impl Bridge {
 
     fn command(argv: &[String], args: &[&str]) -> Command {
         let mut cmd = Command::new(&argv[0]);
-        cmd.args(&argv[1..]).args(args).stdin(Stdio::null()).stderr(Stdio::null());
+        cmd.args(&argv[1..])
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
         cmd
     }
 
@@ -129,7 +132,10 @@ impl Bridge {
     /// Whether a change on the desktop is the app's copy we just put there.
     pub fn is_echo(&mut self) -> bool {
         self.retry_after = Duration::from_secs(1);
-        self.pushed_at.lock().unwrap().is_some_and(|at| at.elapsed() < ECHO)
+        self.pushed_at
+            .lock()
+            .unwrap()
+            .is_some_and(|at| at.elapsed() < ECHO)
     }
 
     /// An app pastes the desktop's clipboard: `wl-paste` writes it into the app's pipe.
@@ -155,7 +161,10 @@ impl Bridge {
                 }
                 // Cut short, an image would arrive broken: the desktop keeps what it had.
                 if data.len() as u64 > MAX_COPY {
-                    eprintln!("[clipboard] app copy over {} MiB: not sent to the desktop", MAX_COPY >> 20);
+                    eprintln!(
+                        "[clipboard] app copy over {} MiB: not sent to the desktop",
+                        MAX_COPY >> 20
+                    );
                     return;
                 }
                 let mut cmd = Self::command(&copy, &["--type", &mime]);
@@ -224,12 +233,17 @@ fn reap_within(mut child: Child, limit: Duration) {
 /// What an app's copy goes to the desktop as: its image, else its text, else its first type.
 pub fn pick(mimes: &[String]) -> Option<String> {
     let has = |m: &str| mimes.iter().any(|x| x == m);
-    ["image/png", "text/plain;charset=utf-8", "UTF8_STRING", "text/plain"]
-        .into_iter()
-        .find(|m| has(m))
-        .map(str::to_string)
-        .or_else(|| mimes.iter().find(|m| m.starts_with("image/")).cloned())
-        .or_else(|| mimes.first().cloned())
+    [
+        "image/png",
+        "text/plain;charset=utf-8",
+        "UTF8_STRING",
+        "text/plain",
+    ]
+    .into_iter()
+    .find(|m| has(m))
+    .map(str::to_string)
+    .or_else(|| mimes.iter().find(|m| m.starts_with("image/")).cloned())
+    .or_else(|| mimes.first().cloned())
 }
 
 #[cfg(test)]
@@ -250,9 +264,18 @@ mod tests {
             pick(&v(&["text/html", "text/plain;charset=utf-8", "text/plain"])).as_deref(),
             Some("text/plain;charset=utf-8")
         );
-        assert_eq!(pick(&v(&["UTF8_STRING", "TEXT"])).as_deref(), Some("UTF8_STRING"));
-        assert_eq!(pick(&v(&["text/html", "image/jpeg"])).as_deref(), Some("image/jpeg"));
-        assert_eq!(pick(&v(&["application/x-thing"])).as_deref(), Some("application/x-thing"));
+        assert_eq!(
+            pick(&v(&["UTF8_STRING", "TEXT"])).as_deref(),
+            Some("UTF8_STRING")
+        );
+        assert_eq!(
+            pick(&v(&["text/html", "image/jpeg"])).as_deref(),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            pick(&v(&["application/x-thing"])).as_deref(),
+            Some("application/x-thing")
+        );
         assert_eq!(pick(&[]), None);
     }
 }

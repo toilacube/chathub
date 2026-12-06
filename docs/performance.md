@@ -24,14 +24,17 @@ Each run writes `tests/ui/shots/perf-<size>-<scale>-<fps>/report.md` and
 - Three web services (the local test page as Messenger, WhatsApp and X) in one
   Chromium, Telegram and Zalo stand-ins (`foot`), a Slack stand-in that crashes
   and restarts.
-- A sampler reads `/proc` every 0.25 s: CPU time (user + system) and PSS
-  (proportional set size: shared pages split between the processes that map
-  them) for Chathub's own process, Chromium's processes, and the apps.
+- A sampler reads `/proc` every 0.25 s: CPU time (user + system) per process,
+  and every second PSS (proportional set size: shared pages split between the
+  processes that map them), grouped as Chathub's own process, Chromium's
+  processes, and the apps. The harness's fake clipboard helper is left out.
+  CPU is counted per process, so an app that crashes and restarts inside a
+  phase is counted too.
 
 The phases of the script:
 
 1. a desktop app on screen, idle (9–16 s);
-2. that app printing as fast as it can (`seq 1 999999999` in foot, 19–27 s),
+2. that app printing as fast as it can (`seq 1 999999999` in foot, 19–27.5 s),
    a worst case for a desktop app: a full-window redraw every frame;
 3. a web service on screen, idle (31–40 s);
 4. split view, web service and desktop app side by side, idle (43–50 s).
@@ -44,34 +47,48 @@ CPU is % of one core; memory is mean PSS in the phase.
 
 | Phase | Chathub CPU | Chromium CPU | Apps CPU | Chathub PSS | Chromium PSS (10 processes) | Apps PSS |
 | --- | --- | --- | --- | --- | --- | --- |
-| Desktop app, idle | 2.7% | 0.3% | 0.1% | 269 MiB | 230 MiB | 74 MiB |
-| Desktop app printing non-stop | 106% | 0.6% | 272% | 302 MiB | 230 MiB | 84 MiB |
-| Web service, idle | 3.0% | 0.2% | 0.1% | 269 MiB | 232 MiB | 84 MiB |
-| Split view, idle | 3.0% | 0.3% | 0.1% | 225 MiB | 233 MiB | 58 MiB |
+| Desktop app, idle | 2.4% | 0.4% | 0.0% | 268 MiB | 226 MiB | 68 MiB |
+| Desktop app printing non-stop | 138% | 0.7% | 258% | 310 MiB | 226 MiB | 77 MiB |
+| Web service, idle | 2.6% | 0.2% | 0.0% | 269 MiB | 229 MiB | 77 MiB |
+| Split view, idle | 2.7% | 0.6% | 0.0% | 208 MiB | 229 MiB | 51 MiB |
 
-Frame CPU on the UI thread: p50 0.42 ms, p95 12.8 ms, p99 13.2 ms; 1 frame of
-3420 over the 16.7 ms budget. The p95 comes from the printing phase.
+Frame CPU on the UI thread: p50 0.32 ms, p95 15.1 ms, p99 16.3 ms; 16 frames
+of 3420 over the 16.7 ms budget. Rune counts frames for the whole run, not per
+phase; the slow frames are most likely the printing phase's (at 1200×800 no
+frame comes near the budget). The printing phase varies from run to run with
+how fast `seq` floods the terminal: about 1.4 cores for Chathub in this run,
+about 1.1 in an earlier one.
 
 ### 1200×800 at 1×, 60 fps
 
 | Phase | Chathub CPU | Chromium CPU | Apps CPU | Chathub PSS | Chromium PSS (10 processes) | Apps PSS |
 | --- | --- | --- | --- | --- | --- | --- |
-| Desktop app, idle | 1.6% | 0.4% | 0.0% | 71 MiB | 223 MiB | 27 MiB |
-| Desktop app printing non-stop | 8.2% | 0.4% | 203% | 75 MiB | 223 MiB | 32 MiB |
-| Web service, idle | 1.6% | 0.1% | 0.1% | 75 MiB | 226 MiB | 32 MiB |
-| Split view, idle | 2.4% | 0.2% | 0.2% | 73 MiB | 227 MiB | 29 MiB |
+| Desktop app, idle | 2.5% | 0.3% | 0.0% | 70 MiB | 221 MiB | 21 MiB |
+| Desktop app printing non-stop | 9.6% | 0.7% | 200% | 74 MiB | 222 MiB | 26 MiB |
+| Web service, idle | 2.5% | 0.3% | 0.0% | 74 MiB | 225 MiB | 26 MiB |
+| Split view, idle | 2.4% | 0.1% | 0.0% | 72 MiB | 225 MiB | 23 MiB |
 
-Frame CPU: p50 0.22 ms, p95 0.75 ms, p99 0.82 ms; none of 3420 frames over
+Frame CPU: p50 0.32 ms, p95 0.91 ms, p99 1.07 ms; none of 3420 frames over
 budget.
 
-At 2 fps (closer to a real window at rest), the same window: Chathub 0.2–0.3%
-idle, 4.4% while the app prints.
+### 1200×800 at 1×, 2 fps
+
+Closer to a real window at rest, which draws only on change:
+
+| Phase | Chathub CPU | Chromium CPU | Apps CPU | Chathub PSS | Chromium PSS (10 processes) | Apps PSS |
+| --- | --- | --- | --- | --- | --- | --- |
+| Desktop app, idle | 0.2% | 0.5% | 0.0% | 71 MiB | 224 MiB | 20 MiB |
+| Desktop app printing non-stop | 4.7% | 0.2% | 201% | 74 MiB | 224 MiB | 26 MiB |
+| Web service, idle | 0.2% | 0.6% | 0.0% | 74 MiB | 227 MiB | 25 MiB |
+| Split view, idle | 0.3% | 0.2% | 0.0% | 73 MiB | 228 MiB | 24 MiB |
 
 ### Startup
 
-With the stand-ins, the compositor listens 0.26 s after launch, and the first
-desktop app and web service windows are on screen by the next sample (within
-0.25 s after that); the first page icon reaches the sidebar at 0.8 s. Real apps
+The harness reads the log about every 0.25 s, so these times are upper bounds.
+With the stand-ins at 60 fps, the compositor listens and the first desktop app
+and web service windows are on screen by 0.27 s after launch, and the first
+page icon reaches the sidebar by 0.79 s (in the 2 fps run: windows by 0.80 s,
+the icon by 1.34 s). Real apps
 take longer to start themselves (Telegram and Slack: a few seconds), which is
 outside Chathub.
 
@@ -100,10 +117,11 @@ sight and frees its renderer.
   buffer yet, so every commit copies the whole surface into a Rune image (shm
   directly, dmabuf through a mapped read) before it is uploaded. An idle app
   costs nothing, but an app that redraws its whole window every frame at
-  2560×1440 keeps about one core busy in Chathub (the printing phase above),
-  and frames on the UI thread reach 12–13 ms. Copying only the damaged region,
+  2560×1440 keeps 1–1.4 cores busy in Chathub (the printing phase above),
+  and frames on the UI thread reach 15–16 ms. Copying only the damaged region,
   and importing dmabufs on the GPU once Rune can, are the planned fixes.
 - **Memory grows with the window size**, because each surface keeps its own
-  copy: about 270 MiB for Chathub at 2560×1440 against 75 MiB at 1200×800.
-- Chromium's own processes stay at about 230 MiB for three light pages; real
+  copy: about 270 MiB for Chathub at 2560×1440 (310 MiB while an app redraws,
+  339 MiB at peak) against 70–75 MiB at 1200×800.
+- Chromium's own processes stay at about 225–230 MiB for three light pages; real
   sites cost more (above).

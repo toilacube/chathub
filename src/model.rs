@@ -104,7 +104,7 @@ impl Service {
 
 /// Reads unread messages from a window title. Telegram (web and desktop), Discord and X put
 /// their count in parentheses ("Telegram (3)", "(3) Home / X") and mark unread without a count with
-/// a leading bullet; Slack writes "general - dsAI - 3 new items - Slack".
+/// a leading bullet; Slack writes "general - Acme - 3 new items - Slack".
 pub fn parse_title(title: &str) -> Unread {
     let count = counted(title).or_else(|| slack_items(title)).unwrap_or(0);
     let marked = title.trim_start().starts_with(['•', '●', '*', '!']);
@@ -662,11 +662,11 @@ mod tests {
 
     #[test]
     fn reads_slack_titles() {
-        let u = parse_title("general (Channel) - dsAI - 3 new items - Slack");
+        let u = parse_title("general (Channel) - Acme - 3 new items - Slack");
         assert_eq!(u.count, 3);
         assert!(u.attention);
         assert_eq!(
-            parse_title("general (Channel) - dsAI - 1 new item - Slack").count,
+            parse_title("general (Channel) - Acme - 1 new item - Slack").count,
             1
         );
         assert!(!parse_title("Q3 - 2024 plans - Slack").attention);
