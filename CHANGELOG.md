@@ -5,6 +5,14 @@
 - Settings → Zalo CLI, as in the Qt app: whether zalo-cli, its Claude Code
   skills and its MCP server are there, and buttons that install them and copy
   example commands. 0.2.0 had left it out.
+- Settings → AI agents: when allowed, agent-browser and other DevTools clients
+  use Messenger, WhatsApp and X in Chathub's Chromium, on a local address with
+  a secret that `chathub --cdp-url` prints. Off by default; closing the
+  browser or a service, new tabs, resizing, clearing cookies and leaving a
+  service's site are refused ([docs/agents.md](docs/agents.md)). A Claude Code
+  skill in `skills/chathub-web`.
+- `CLAUDE.md`: work happens in the Rust app; the Qt app in `legacy/` is
+  reference only.
 
 ## 0.2.0 (2026-12-06)
 

@@ -27,6 +27,12 @@ from the legacy Qt app's.
 | `CHATHUB_DESKTOP=log` | off | log notifications and links instead of showing them; no tray |
 | `CHATHUB_DEBUG=1` | off | log commits, input, page logs and CDP traffic |
 
+## AI agents
+
+`agentAccess=true` in `settings.ini` (Settings → AI agents) opens the agents'
+address when Chathub starts; `chathub --cdp-url` prints it. Off by default.
+See [agents.md](agents.md).
+
 ## Where the desktop apps are found
 
 | App | Looked for, in order |

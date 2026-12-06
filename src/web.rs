@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::agents::Bridge;
 use crate::model::host_of;
 
 /// The page scripts, in order: the shim first, so badge.js and the page see it.
@@ -184,6 +185,8 @@ pub struct Config {
     pub downloads: String,
     pub socket: String,
     pub flags: Vec<String>,
+    /// AI agents' way in (Settings → AI agents); idle while that is off.
+    pub agents: Bridge,
 }
 
 #[derive(Default)]
@@ -401,6 +404,7 @@ impl Browser {
                     self.cfg.downloads.clone(),
                     self.shared.clone(),
                     self.emit.clone(),
+                    self.cfg.agents.clone(),
                 ));
             }
             Err(e) => {
@@ -481,6 +485,7 @@ impl Browser {
             if let Ok(Some(status)) = child.try_wait() {
                 self.child = None;
                 self.wire = None;
+                self.cfg.agents.browser_gone();
                 let quick = self
                     .started
                     .is_some_and(|t| t.elapsed() < Duration::from_secs(8));
@@ -538,6 +543,7 @@ impl Browser {
 
     pub fn stop(&mut self) {
         self.wanted.clear();
+        self.cfg.agents.browser_gone();
         if let Some(child) = &mut self.child {
             crate::supervisor::terminate(child.id());
             let end = Instant::now() + Duration::from_secs(3);
@@ -628,11 +634,26 @@ fn pipe(cmd: &mut Command) -> std::io::Result<Pipes> {
     })
 }
 
-fn start(p: Pipes, downloads: String, shared: Arc<Mutex<Shared>>, emit: Emit) -> Wire {
+fn start(
+    p: Pipes,
+    downloads: String,
+    shared: Arc<Mutex<Shared>>,
+    emit: Emit,
+    agents: Bridge,
+) -> Wire {
     // The child has its copies now; ours must close, or EOF never comes when it exits.
     drop(p.child_in);
     drop(p.child_out);
     let wire = Wire::new(p.ours_w);
+    // Agents' commands share the pipe; the page an agent drives is matched to its service.
+    agents.browser_up(wire.out.clone(), {
+        let shared = shared.clone();
+        Arc::new(move |target: &str| {
+            let sh = shared.lock().unwrap();
+            let (service, _, _) = sh.pages.get(target)?;
+            sh.services.iter().find(|s| &s.id == service).cloned()
+        })
+    });
     wire.send(
         None,
         "Target.setDiscoverTargets",
@@ -653,11 +674,17 @@ fn start(p: Pipes, downloads: String, shared: Arc<Mutex<Shared>>, emit: Emit) ->
     let reader = BufReader::new(p.ours_r);
     let _ = std::thread::Builder::new()
         .name("devtools".into())
-        .spawn(move || read_loop(reader, w, shared, emit));
+        .spawn(move || read_loop(reader, w, shared, emit, agents));
     wire
 }
 
-fn read_loop(mut r: BufReader<PipeReader>, wire: Wire, shared: Arc<Mutex<Shared>>, emit: Emit) {
+fn read_loop(
+    mut r: BufReader<PipeReader>,
+    wire: Wire,
+    shared: Arc<Mutex<Shared>>,
+    emit: Emit,
+    agents: Bridge,
+) {
     let mut downloads: HashMap<String, (String, String)> = HashMap::new();
     let mut unknown: HashSet<String> = HashSet::new();
     let mut buf = Vec::new();
@@ -674,6 +701,9 @@ fn read_loop(mut r: BufReader<PipeReader>, wire: Wire, shared: Arc<Mutex<Shared>
         let Ok(msg) = serde_json::from_slice::<Value>(&buf) else {
             continue;
         };
+        if agents.route(&msg) {
+            continue;
+        }
         if let Some(err) = msg.get("error") {
             if debug {
                 eprintln!("[web] error reply {}: {err}", msg["id"]);
@@ -686,6 +716,11 @@ fn read_loop(mut r: BufReader<PipeReader>, wire: Wire, shared: Arc<Mutex<Shared>
         let p = &msg["params"];
         let session = msg["sessionId"].as_str().unwrap_or_default().to_string();
         let mut sh = shared.lock().unwrap();
+        // Chathub listens on the pipe's own session and its pages' sessions. Anything else (an
+        // agent's session after the agent left) must not pass for a page's badge or window.
+        if !session.is_empty() && !sh.pages.values().any(|(_, s, _)| *s == session) {
+            continue;
+        }
         match method {
             "Target.attachedToTarget" => {
                 let info = &p["targetInfo"];
@@ -926,6 +961,7 @@ mod tests {
                 downloads: "/nonexistent".into(),
                 socket: "x".into(),
                 flags: vec![],
+                agents: Bridge::default(),
             },
             emit,
         );

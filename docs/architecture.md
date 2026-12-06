@@ -16,7 +16,8 @@ chathub (one process)
 │     ├── web::Browser ── one Chromium, driven over CDP on a pipe (src/web.rs)
 │     ├── clipboard ───── wl-paste / wl-copy on the desktop's display (src/clipboard.rs)
 │     └── text-input ──── v3 and v1 for the apps' text fields (src/textinput.rs)
-└── control thread ────── `chathub --start|--stop|--state` socket (src/control.rs)
+├── control thread ────── `chathub --start|--stop|--state|--cdp-url` socket (src/control.rs)
+└── agents threads ────── AI agents' WebSocket, carried over Chromium's pipe, while allowed (src/agents.rs)
 
 clients of the compositor (socket chathub-rune-$USER)
 ├── Telegram Desktop, Slack, Zalo (Electron 22)
@@ -46,6 +47,7 @@ clients of the compositor (socket chathub-rune-$USER)
 | `src/status.rs` | Status lines for the services (starting, crashed, missing) |
 | `src/ini.rs` | The settings file |
 | `src/zalotools.rs` | Settings → Zalo CLI: finds and installs zalo-cli, its Claude Code skills and MCP server |
+| `src/agents.rs` | Settings → AI agents: a local WebSocket for DevTools clients, each agent's session carried over Chromium's pipe, what is refused ([agents.md](agents.md)) |
 | `inject/` | Scripts added to every web page: `badge.js` (unread counts), `notify-shim.js` (notifications) |
 
 ## The compositor
@@ -92,6 +94,12 @@ resumed. Console messages carry badge counts and notifications back; popups,
 links that leave the service and downloads come from CDP events. A service
 that sleeps or is turned off has its window closed; the browser stays up while
 any service needs it.
+
+When AI agents are allowed, `src/agents.rs` carries their DevTools sessions
+over the same pipe, each in a browser session of its own, and the compositor
+keeps sending frame callbacks to a hidden service an agent has a session in
+(Chromium delivers mouse moves and takes screenshots only when it draws).
+See [agents.md](agents.md).
 
 ### Snaps (Ubuntu)
 
@@ -141,5 +149,6 @@ becomes the compositor's selection, so the other apps can still paste it.
 ## Control socket
 
 `$XDG_RUNTIME_DIR/chathub-rune-$USER.control`, mode 0600, peer uid checked.
-One line per connection: `start|stop|state telegram|slack|zalo`, answered
-`ok[ text]` or `error text`. `chathub --start zalo` is the client.
+One line per connection: `start|stop|state telegram|slack|zalo` or `cdp-url`,
+answered `ok[ text]` or `error text`. `chathub --start zalo` and
+`chathub --cdp-url` are the client.

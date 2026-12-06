@@ -240,6 +240,8 @@ pub struct Hub {
     socket: String,
     sup: Supervisor,
     browser: Browser,
+    /// AI agents: a service one drives keeps drawing while out of sight.
+    agents: crate::agents::Bridge,
     /// The service of the browser's last popup, for a window whose app_id names none.
     last_popup: Arc<Mutex<Option<String>>>,
     want_native: Vec<String>,
@@ -400,6 +402,7 @@ pub fn run(w: Wiring) {
             sup.set_snap_socket(snap_socket);
             sup
         },
+        agents: web_cfg.agents.clone(),
         browser: Browser::new(web_cfg, web_event),
         last_popup,
         socket: socket_name,
@@ -1034,6 +1037,19 @@ impl Hub {
                         Some(Duration::ZERO),
                         |_, _| Some(output.clone()),
                     );
+                }
+            }
+        }
+        // Except one an AI agent drives: Chromium moves the mouse and takes screenshots only
+        // when it draws, so without frames the agent's commands would wait for ever.
+        let driven = self.agents.driven();
+        if !driven.is_empty() {
+            for w in self.wins.iter().filter(|w| w.mapped_at.is_none()) {
+                if w.service.as_ref().is_some_and(|s| driven.contains(s)) {
+                    w.window
+                        .send_frame(&output, elapsed, Some(Duration::ZERO), |_, _| {
+                            Some(output.clone())
+                        });
                 }
             }
         }

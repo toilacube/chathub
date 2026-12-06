@@ -23,6 +23,7 @@ smithay = { version = "0.7.0", default-features = false, features = ["wayland_fr
 # CDP over --remote-debugging-pipe for the web services.
 serde_json = "1"
 libc = "0.2"
+sha1_smol = "1"
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "af7e2ae2b4fa560a7aa05356e74c32f0a46aabb6" }

@@ -54,12 +54,13 @@ stand-ins wrote, and that no process is left behind.
 | `input` | Copy in an app → desktop clipboard; copy on the desktop → `Ctrl+Shift+V` in foot and `Ctrl+V` in a web page; Vietnamese from the input method into foot and into a web page (preedit, then commit); an app that copied restarts and its copy still pastes |
 | `ime-v1` | Vietnamese into an Electron 22 window over text-input v1, as Zalo gets it |
 | `zalo` | Settings → Zalo CLI: installs zalo-cli and zalo-mcp, links the skills into two Claude Code config dirs, adds the MCP server to both through a stand-in `claude`, copies the example commands to the fake clipboard. Chathub runs with a home of the test's own (a stand-in Zalo for Linux install in it) and a `PATH` without your zalo-cli and claude |
+| `agents` | Settings → AI agents: `chathub --cdp-url` refused while off; the switch opens the address; a DevTools client (`tests/ui/agent_client.py`) gets `404` with a wrong secret and `403` with an `Origin` header, lists the three services, reads the accessibility tree, clicks Notify and Set badge (a desktop notification and a sidebar badge follow), types Vietnamese, screenshots the open service and one out of sight, and is refused closing the browser or a service, a new tab, resizing, clearing cookies and leaving the site; turning access off disconnects a second client and closes the port; `agentAccess=false` saved |
 | `perf` | CPU and memory per phase, startup times, frame times ([performance.md](performance.md)) |
 
 ```sh
 cargo build --release
 python3 -I tests/ui/run.py smoke [--lang vi] [--keep]
-python3 -I tests/ui/run.py sleep fit input ime-v1 zalo
+python3 -I tests/ui/run.py sleep fit input ime-v1 zalo agents
 CHATHUB_TEST_SIZE=2048x1152 CHATHUB_TEST_SCALE=1.25 CHATHUB_PERF_FPS=60 python3 -I tests/ui/run.py perf
 ```
 

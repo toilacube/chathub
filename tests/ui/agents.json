@@ -1,0 +1,18 @@
+[
+  {"t": 6.0, "type": "click", "key": "tool-settings"},
+  {"t": 7.0, "type": "scroll", "key": "settings-body", "dx": 0, "dy": -1500, "dur": 0.3},
+  {"t": 8.5, "type": "mark", "name": "01-agents-off"},
+  {"t": 9.0, "type": "click", "key": "set-agents-on"},
+  {"t": 10.0, "type": "mark", "name": "02-agents-on"},
+  {"t": 10.5, "type": "click", "key": "agents-examples"},
+  {"t": 11.0, "type": "mark", "name": "03-agents-copied"},
+  {"t": 27.0, "type": "key", "name": "Escape"},
+  {"t": 27.5, "type": "click", "x": 32, "y": 196},
+  {"t": 30.0, "type": "mark", "name": "04-messenger-after-agent"},
+  {"t": 30.5, "type": "key", "name": ",", "ctrl": true},
+  {"t": 31.5, "type": "scroll", "key": "settings-body", "dx": 0, "dy": -1500, "dur": 0.3},
+  {"t": 32.5, "type": "click", "key": "set-agents-on"},
+  {"t": 33.5, "type": "mark", "name": "05-agents-off-again"},
+  {"t": 37.0, "type": "key", "name": "q", "ctrl": true},
+  {"t": 40.0, "type": "mark", "name": "99-end"}
+]
