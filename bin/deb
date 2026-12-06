@@ -1,0 +1,29 @@
+#!/bin/sh
+# Builds a .deb of Chathub for Ubuntu and Debian: target/deb/chathub_<version>_<arch>.deb.
+# Build it on the release it is for (Ubuntu 24.04 for 24.04 and later): the binary needs the glibc
+# it was built against or newer. Needs build-essential, pkg-config, libxkbcommon-dev,
+# libwayland-dev, libfontconfig1-dev and rustup.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+cd "$ROOT"
+version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+arch="$(dpkg --print-architecture)"
+cargo build --release --locked
+
+stage="target/deb/chathub_${version}_${arch}"
+rm -rf "$stage"
+install -Dm755 target/release/chathub "$stage/usr/bin/chathub"
+strip "$stage/usr/bin/chathub"
+install -Dm644 pkgbuild/chathub.desktop "$stage/usr/share/applications/chathub.desktop"
+install -Dm644 pkgbuild/chathub.svg "$stage/usr/share/icons/hicolor/scalable/apps/chathub.svg"
+install -Dm644 LICENSE "$stage/usr/share/doc/chathub/copyright"
+
+# The newest glibc symbol the binary uses is the oldest libc6 it runs on.
+glibc="$(objdump -T "$stage/usr/bin/chathub" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1 | cut -d_ -f2)"
+size="$(du -ks "$stage/usr" | cut -f1)"
+mkdir -p "$stage/DEBIAN"
+sed -e "s/@VERSION@/$version/" -e "s/@ARCH@/$arch/" -e "s/@SIZE@/$size/" -e "s/@GLIBC@/$glibc/" \
+    pkgdeb/control > "$stage/DEBIAN/control"
+dpkg-deb --root-owner-group --build "$stage" "target/deb/chathub_${version}_${arch}.deb"
+echo "Built $ROOT/target/deb/chathub_${version}_${arch}.deb"

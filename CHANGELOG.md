@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-06)
 
 Chathub is now a Rust app: the UI in [Rune](https://github.com/anomalyco/rune),
 the compositor in Smithay, the web services in one shared Chromium. The Qt app
@@ -18,8 +18,16 @@ moved to `legacy/`.
   zalo-cli.
 - Settings and web profiles in `~/.config/chathub-rune` and
   `~/.local/share/chathub-rune`, apart from the Qt app's.
+- Ubuntu 24.04: a `.deb` (`bin/deb`), and Chromium, Telegram and Slack from
+  snaps work (snaps get a `wayland-0-…` name of Chathub's display; snap
+  Chromium keeps its profiles in `~/snap/chromium/common`).
+- A redesigned Settings dialog: a General card and a services table.
+- An app open outside Chathub moves in by itself when that copy quits.
+- Apps keep their full size when the window moves to a monitor with a smaller
+  scale (Telegram drew at half size).
 - Headless UI tests with stand-ins for everything outside Chathub, and a
-  performance scenario (`docs/testing.md`, `docs/performance.md`).
+  performance scenario (`docs/testing.md`, `docs/performance.md`), passing on
+  Arch Linux and Ubuntu 24.04.
 - CI builds and runs the unit tests.
 
 ## 0.1.0

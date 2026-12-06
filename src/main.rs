@@ -940,13 +940,16 @@ fn main() {
     }
     let env = apps::system_env();
     let socket = apps::socket_name(&env);
-    let web_dir = env_path("CHATHUB_WEB_PROFILE", || {
-        home().join(".local/share/chathub-rune/web")
+    let program = std::env::var("CHATHUB_CHROMIUM").unwrap_or_else(|_| web::default_program());
+    let web_dir = env_path("CHATHUB_WEB_PROFILE", || match web::snap_name(&program) {
+        // A snap cannot write under ~/.local; its own folder in ~/snap it can.
+        Some(snap) => home().join(format!("snap/{snap}/common/chathub-rune-web")),
+        None => home().join(".local/share/chathub-rune/web"),
     });
     let _ = std::fs::create_dir_all(&web_dir);
     let downloads = env_path("CHATHUB_DOWNLOADS", || home().join("Downloads"));
     let web = web::Config {
-        program: std::env::var("CHATHUB_CHROMIUM").unwrap_or_else(|_| web::default_program()),
+        program,
         user_data_dir: web_dir.to_string_lossy().into_owned(),
         downloads: downloads.to_string_lossy().into_owned(),
         socket: socket.clone(),

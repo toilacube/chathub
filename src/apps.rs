@@ -22,9 +22,14 @@ pub struct App {
     pub quit_args: Vec<String>,
     /// The app's icon file for the sidebar (PNG), when it is installed; empty: none found.
     pub icon: String,
+    /// A snap (Ubuntu): it may connect only to Wayland sockets named `wayland-<digit>…`.
+    pub snap: bool,
 }
 
 pub type Env = HashMap<String, String>;
+
+/// Where snaps' commands are (Ubuntu's Telegram and Slack snaps).
+const SNAP_BIN: &str = "/snap/bin";
 
 pub fn system_env() -> Env {
     std::env::vars().collect()
@@ -83,6 +88,7 @@ pub fn apps(env: &Env) -> Vec<App> {
     };
     let mut candidates = in_data("telegram/Telegram/Telegram");
     candidates.push("/usr/bin/telegram-desktop".into());
+    candidates.push(format!("{SNAP_BIN}/telegram-desktop"));
     telegram.program = first_existing(&candidates);
     telegram
         .env
@@ -103,6 +109,7 @@ pub fn apps(env: &Env) -> Vec<App> {
         &[
             "/usr/share/icons/hicolor/512x512/apps/org.telegram.desktop.png",
             "/usr/share/icons/hicolor/256x256/apps/telegram.png",
+            "/snap/telegram-desktop/current/meta/gui/icon.png",
         ],
     );
 
@@ -112,6 +119,7 @@ pub fn apps(env: &Env) -> Vec<App> {
     };
     let mut candidates = in_data("slack-desktop/slack");
     candidates.push("/usr/lib/slack/slack".into());
+    candidates.push(format!("{SNAP_BIN}/slack"));
     slack.program = first_existing(&candidates);
     slack.args = vec![
         "--ozone-platform=wayland".into(),
@@ -127,7 +135,10 @@ pub fn apps(env: &Env) -> Vec<App> {
     slack.exe = canonical(&slack.program);
     slack.icon = icon(
         &[&format!("{ICONS}/slack.png")],
-        &["/usr/share/pixmaps/slack.png"],
+        &[
+            "/usr/share/pixmaps/slack.png",
+            "/snap/slack/current/usr/share/pixmaps/slack.png",
+        ],
     );
 
     let mut zalo = App {
@@ -156,6 +167,15 @@ pub fn apps(env: &Env) -> Vec<App> {
 
     let mut out = vec![zalo, slack, telegram];
     for app in &mut out {
+        // A snap's command is /usr/bin/snap; the running copy is the binary inside the snap.
+        if let Some(name) = app.program.strip_prefix(&format!("{SNAP_BIN}/")) {
+            app.snap = true;
+            app.exe = match name {
+                "telegram-desktop" => "/telegram-desktop/**/telegram-desktop".into(),
+                "slack" => "/slack/**/slack".into(),
+                _ => String::new(),
+            };
+        }
         // With their own profiles the apps run beside the desktop's copies.
         if !profiles.is_empty() {
             app.exe.clear();
@@ -170,6 +190,7 @@ pub fn apps(env: &Env) -> Vec<App> {
         app.missing.clear();
         app.exe.clear();
         app.quit_args.clear();
+        app.snap = app.program.starts_with(&format!("{SNAP_BIN}/"));
     }
     out
 }
@@ -352,6 +373,27 @@ mod tests {
         assert!(exe_matches_path(slack, "/usr/lib/slack/slack (deleted)"));
         assert!(!exe_matches_path(slack, "/usr/lib/slack/slack2"));
         assert!(!exe_matches_path("", "/usr/bin/foot"));
+    }
+
+    #[test]
+    fn knows_snaps() {
+        // The snaps' binaries, as /proc/<pid>/exe shows them on Ubuntu 24.04.
+        let telegram = "/telegram-desktop/**/telegram-desktop";
+        let at = "/snap/telegram-desktop/7200/usr/bin/telegram-desktop";
+        assert!(exe_matches_path(telegram, at));
+        assert!(exe_matches_path(
+            "/slack/**/slack",
+            "/snap/slack/271/usr/lib/slack/slack"
+        ));
+        assert!(!exe_matches_path(telegram, "/usr/bin/snap"));
+        // A command from the environment is a snap when it is one of /snap/bin's.
+        let mut env = Env::new();
+        env.insert("HOME".into(), "/nonexistent".into());
+        env.insert("CHATHUB_APP_SLACK".into(), "/snap/bin/slack --x".into());
+        env.insert("CHATHUB_APP_TELEGRAM".into(), "/opt/telegram".into());
+        let apps = apps(&env);
+        assert!(apps.iter().find(|a| a.id == "slack").unwrap().snap);
+        assert!(!apps.iter().find(|a| a.id == "telegram").unwrap().snap);
     }
 
     #[test]

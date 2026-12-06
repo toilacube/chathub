@@ -60,16 +60,34 @@ InterestFeedContentSuggestions,PrivacySandboxSettings4,LensOverlay,HistoryEmbedd
 
 /// The browser binary itself: `/usr/bin/chromium` is a wrapper that also reads the user's
 /// `chromium-flags.conf` (their extensions would load into every service).
+/// Ubuntu's Chromium is the snap, `/snap/bin/chromium`.
 pub fn default_program() -> String {
     for p in [
         "/usr/lib/chromium/chromium",
         "/usr/lib/chromium-browser/chromium-browser",
+        "/snap/bin/chromium",
     ] {
         if std::path::Path::new(p).exists() {
             return p.into();
         }
     }
     "chromium".into()
+}
+
+/// The snap's name when `program` (a path, or a name looked up on `PATH`) is a snap, such as
+/// Ubuntu's Chromium. A snap is confined: it may connect only to Wayland sockets named
+/// `wayland-<digit>…`, and in the home folder it may not touch names that start with a dot.
+pub fn snap_name(program: &str) -> Option<String> {
+    let path = if program.contains('/') {
+        std::path::PathBuf::from(program)
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|d| d.join(program))
+            .find(|p| p.exists())?
+    };
+    let name = path.strip_prefix("/snap/bin").ok()?.to_str()?;
+    // `chromium.chromedriver` is an app of the `chromium` snap.
+    Some(name.split('.').next()?.to_string()).filter(|n| !n.is_empty())
 }
 
 #[derive(Clone, Debug, PartialEq)]

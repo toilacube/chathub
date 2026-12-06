@@ -70,6 +70,10 @@ pub struct Supervisor {
     apps: HashMap<String, App>,
     running: HashMap<String, Running>,
     socket: String,
+    /// The display's other name for snaps (`wayland-0-…` in $XDG_RUNTIME_DIR); empty: none.
+    /// A name, not a path: the Slack snap's launcher looks for the socket at
+    /// `$REAL_XDG_RUNTIME_DIR/$WAYLAND_DISPLAY` and falls back to X11 when it is not there.
+    snap_socket: String,
     quitting: bool,
 }
 
@@ -80,8 +84,26 @@ impl Supervisor {
             apps,
             running: HashMap::new(),
             socket: socket.into(),
+            snap_socket: String::new(),
             quitting: false,
         }
+    }
+
+    pub fn set_snap_socket(&mut self, name: String) {
+        self.snap_socket = name;
+    }
+
+    /// Whether a process's WAYLAND_DISPLAY is Chathub's display, under either name. A snap's
+    /// launcher may have made the name a full path.
+    fn is_our_display(&self, display: Option<&str>) -> bool {
+        let snap = &self.snap_socket;
+        display.is_some_and(|d| {
+            d == self.socket
+                || (!snap.is_empty()
+                    && (d == snap
+                        || d.strip_suffix(snap.as_str())
+                            .is_some_and(|dir| dir.ends_with('/'))))
+        })
     }
 
     pub fn is_native(&self, id: &str) -> bool {
@@ -240,7 +262,13 @@ impl Supervisor {
                 cmd.env("PATH", format!("{}:{path}", dir.display()));
             }
         }
-        cmd.env("WAYLAND_DISPLAY", &self.socket)
+        // A snap may connect only to `wayland-<digit>…` sockets.
+        let display = if app.snap && !self.snap_socket.is_empty() {
+            &self.snap_socket
+        } else {
+            &self.socket
+        };
+        cmd.env("WAYLAND_DISPLAY", display)
             .env_remove("DISPLAY")
             .env("XDG_SESSION_TYPE", "wayland")
             .env("GDK_BACKEND", "wayland")
@@ -531,7 +559,7 @@ impl Supervisor {
             .into_iter()
             .filter(|&pid| pid != mine && !children.contains(&pid))
             .filter(|&pid| exe_matches(pid, &app.exe) && is_main_process_of_mine(pid))
-            .filter(|&pid| (wayland_display(pid).as_deref() == Some(self.socket.as_str())) == ours)
+            .filter(|&pid| self.is_our_display(wayland_display(pid).as_deref()) == ours)
             .collect()
     }
 
@@ -890,6 +918,22 @@ mod tests {
         assert_eq!(sup.state("slack"), State::Elsewhere);
         sup.stop_all();
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn knows_its_display_under_the_snap_name() {
+        // A snap app has WAYLAND_DISPLAY=wayland-0-<socket>, or a full path to it once the
+        // Slack snap's launcher has rewritten it: either way the copy is Chathub's.
+        let mut sup = Supervisor::new(Vec::new(), "chathub-rune-me");
+        let snap = "/run/user/1000/wayland-0-chathub-rune-me";
+        assert!(!sup.is_our_display(Some(snap)));
+        sup.set_snap_socket("wayland-0-chathub-rune-me".into());
+        assert!(sup.is_our_display(Some("chathub-rune-me")));
+        assert!(sup.is_our_display(Some("wayland-0-chathub-rune-me")));
+        assert!(sup.is_our_display(Some(snap)));
+        assert!(!sup.is_our_display(Some("wayland-1")));
+        assert!(!sup.is_our_display(Some("/run/user/1000/xwayland-0-chathub-rune-me")));
+        assert!(!sup.is_our_display(None));
     }
 
     #[test]

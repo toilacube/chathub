@@ -92,6 +92,27 @@ links that leave the service and downloads come from CDP events. A service
 that sleeps or is turned off has its window closed; the browser stays up while
 any service needs it.
 
+### Snaps (Ubuntu)
+
+Ubuntu's Chromium is a snap, and Telegram and Slack often are. A snap may only
+connect to Wayland sockets named `$XDG_RUNTIME_DIR/wayland-<digit>…` and may
+not write to hidden folders in the home folder. When the browser or an app is
+a snap (its command is in `/snap/bin`), the compositor listens on a second
+name of the same display, `wayland-0-<socket>`:
+
+- Chromium gets it as a full path (the snap has an `XDG_RUNTIME_DIR` of its
+  own), and its profiles default to `~/snap/chromium/common/chathub-rune-web`.
+- Telegram and Slack get the name: the Slack snap's launcher looks for
+  `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY` and falls back to X11 otherwise. A copy
+  is Chathub's when its `WAYLAND_DISPLAY` is either name; outside copies are
+  found by the binary inside the snap
+  (`/snap/telegram-desktop/<rev>/usr/bin/telegram-desktop`,
+  `/snap/slack/<rev>/usr/lib/slack/slack`).
+
+A snap starts through the setuid `snap-confine`, which clears the
+parent-death signal, so a snap app outlives a Chathub that crashes (a clean
+quit still stops it).
+
 Known issue: a link that opens in a new window (`target="_blank"`) maps a blank
 Chromium window for a moment before its address is known and Chathub closes it;
 a click in that moment can go to that window and be lost.
