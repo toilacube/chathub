@@ -6,11 +6,16 @@ Runs the release binary headless (Rune's `--realtime --script`) with:
     crashing), so Chathub can never mistake the user's own foot or shells for its apps;
   - the local test page (tests/ui/web/index.html) as Messenger, WhatsApp and X, in a throwaway
     Chromium profile;
-  - throwaway settings, no D-Bus (no notifications, portals or tray), CHATHUB_DESKTOP=log.
+  - throwaway settings, no D-Bus (no notifications, portals or tray), CHATHUB_DESKTOP=log;
+  - a fake desktop clipboard (tests/ui/fake_wl.py) in place of wl-paste/wl-copy, so a test never
+    reads or writes the user's real clipboard.
 Then checks the log, the saved settings, the screenshots, and that no process is left behind.
 
   python3 -I tests/ui/run.py smoke [--lang vi] [--keep]
-  python3 -I tests/ui/run.py sleep
+  python3 -I tests/ui/run.py sleep     services fall asleep out of sight and wake when opened
+  python3 -I tests/ui/run.py fit       a web page fits its pane at 1.25x (CHATHUB_TEST_SIZE=WxH)
+  python3 -I tests/ui/run.py input     clipboard both ways, input method into foot and a web page
+  python3 -I tests/ui/run.py ime-v1    input method into Electron 22 (Zalo's text-input v1)
 """
 
 import json
@@ -70,6 +75,28 @@ def stand_ins(tmp: Path, env: dict):
     env["CHATHUB_APP_SLACK"] = f'{bindir}/fake-slack -c "echo slack: cannot open the profile >&2; exit 3"'
 
 
+def electron_runtime(electron: Path, app: Path, dest: Path) -> Path:
+    """The Electron runtime running `app`, never the app packed beside it: zalo-linux's Electron
+    has Zalo in resources/app, which Electron runs whatever its command line says. Electron finds
+    its resources next to /proc/self/exe, so the binary is linked (or copied) into `dest`, the
+    rest symlinked, and resources/app is `app`."""
+    src = electron.parent
+    dest.mkdir(parents=True)
+    for f in src.iterdir():
+        if f.name == "resources":
+            (dest / "resources").mkdir()
+            (dest / "resources" / "app").symlink_to(app)
+        elif f.name == electron.name:
+            try:
+                os.link(f, dest / f.name)
+            except OSError:
+                shutil.copy2(f, dest / f.name)
+        else:
+            (dest / f.name).symlink_to(f)
+    assert [p.name for p in (dest / "resources").iterdir()] == ["app"]
+    return dest / electron.name
+
+
 def run(name: str, lang: str, keep: bool) -> bool:
     script = HERE / f"{name}.json"
     tmp = Path(tempfile.mkdtemp(prefix=f"chathub-ui-{name}-"))
@@ -110,6 +137,21 @@ def run(name: str, lang: str, keep: bool) -> bool:
         (tmp / "settings.ini").write_text("[whatsapp]\nhibernate=true\n[x]\nhibernate=true\n")
         env["CHATHUB_HIBERNATE_MS"] = "3000"
         env["CHATHUB_HIBERNATE_CHECK_MS"] = "500"
+    if name == "input":
+        env["CHATHUB_DEBUG"] = "1"  # the page's log lines ("[web] messenger: field ...")
+    if name == "ime-v1":
+        # Zalo's text field: an Electron 22 window (the runtime zalo-linux ships, without Zalo).
+        electron = os.environ.get("CHATHUB_TEST_ELECTRON22") or str(
+            Path.home() / ".local/share/zalo-linux/current/electron/electron")
+        if not Path(electron).exists():
+            print(f"SKIP: no Electron 22 at {electron} (set CHATHUB_TEST_ELECTRON22)")
+            shutil.rmtree(tmp, ignore_errors=True)
+            return True
+        electron = str(electron_runtime(Path(electron), HERE / "v1app", tmp / "electron22-runtime"))
+        env["CHATHUB_APP_ZALO"] = (
+            f"{electron} --user-data-dir={tmp}/electron22 --no-sandbox --ozone-platform=wayland "
+            f"--enable-features=UseOzonePlatform --enable-wayland-ime")
+        clip.mkdir(exist_ok=True)
     scale, size = "1", "1200x800"
     if name == "fit":
         # A 2560x1440 monitor at 1.25x and a zoomed web service: the page still fits its pane.
@@ -208,6 +250,24 @@ def run(name: str, lang: str, keep: bool) -> bool:
             ok = fail(f"pasted into the app: {pasted!r}")
         else:
             print("ok: copy on the desktop -> pasted in the app (Vietnamese and emoji intact)")
+        typed = (clip / "typed").read_text() if (clip / "typed").exists() else None
+        if typed != "Việt Nam":
+            ok = fail(f"the input method's text in the native app: {typed!r}")
+        else:
+            print("ok: input method -> native app (text-input v3): 'Việt Nam'")
+        expect("messenger: composing Chà", "the web page saw the composition (preedit)")
+        expect("messenger: field Chào bạn \n","input method -> web page (Chromium text-input v3)")
+        expect("messenger: field Chào bạn Dán từ desktop 🌸", "copy on the desktop -> pasted in the web page")
+    if name == "ime-v1":
+        read = lambda f: (clip / f).read_text().splitlines() if (clip / f).exists() else []
+        if "Tiế" not in read("v1-composing"):
+            ok = fail(f"Electron 22 saw no composition: {read('v1-composing')}")
+        else:
+            print("ok: input method preedit -> Electron 22 (text-input v1)")
+        if read("v1-typed")[-1:] != ["Tiếng Việt"]:
+            ok = fail(f"Electron 22's field: {read('v1-typed')}")
+        else:
+            print("ok: input method commit -> Electron 22 (text-input v1): 'Tiếng Việt'")
 
     # Rune writes a frame every 1/fps s; keep the one at each mark, named after it.
     marks = json.loads(script.read_text())

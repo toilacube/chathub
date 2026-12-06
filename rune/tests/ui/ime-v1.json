@@ -1,0 +1,9 @@
+[
+  {"t": 8.0, "type": "click", "x": 300, "y": 48},
+  {"t": 9.0, "type": "ime", "preedit": "Tiế", "cursor": [5, 5]},
+  {"t": 9.5, "type": "mark", "name": "01-composing-in-electron22"},
+  {"t": 10.0, "type": "ime", "commit": "Tiếng Việt"},
+  {"t": 11.0, "type": "mark", "name": "02-typed-in-electron22"},
+  {"t": 11.5, "type": "key", "name": "q", "ctrl": true},
+  {"t": 15.0, "type": "mark", "name": "99-end"}
+]

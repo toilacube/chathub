@@ -123,6 +123,7 @@ pub enum Input {
     Restart(String),
     Web(web::Request),
     Zoom(String, f64),
+    Ime(ImeText),
     Quit,
 }
 
@@ -154,6 +155,8 @@ pub struct Scene {
     pub windows: Vec<String>,
     pub apps: Vec<AppState>,
     pub socket: String,
+    /// The caret of the app's text field that takes the input method, when one is on.
+    pub ime: Option<(f32, f32, f32, f32)>,
 }
 
 impl Scene {
@@ -164,10 +167,17 @@ impl Scene {
             .map(|l| (l.id, l.x as i32, l.y as i32, l.w as i32, l.h as i32))
             .collect();
         format!(
-            "{layers:?}{:?}{:?}{:?}{:?}{}",
-            self.cursor, self.titles, self.windows, self.apps, self.socket
+            "{layers:?}{:?}{:?}{:?}{:?}{}{:?}",
+            self.cursor, self.titles, self.windows, self.apps, self.socket, self.ime
         )
     }
+}
+
+/// What the desktop's input method composed, for the app's text field.
+#[derive(Debug)]
+pub enum ImeText {
+    Preedit(String, Option<(usize, usize)>),
+    Commit(String),
 }
 
 /// How the compositor reaches the rest of the app.
@@ -240,6 +250,7 @@ pub struct Hub {
     clipboard: Option<crate::clipboard::Bridge>,
     /// The type an app's new copy goes to the desktop as, read on the next tick.
     app_copy: Option<String>,
+    text_inputs: crate::textinput::TextInputs,
 }
 
 #[derive(Default)]
@@ -263,6 +274,7 @@ pub fn run(w: Wiring) {
     let mut seat_state = SeatState::new();
     let data_device_state = DataDeviceState::new::<Hub>(&dh);
     let decoration_state = XdgDecorationState::new::<Hub>(&dh);
+    crate::textinput::TextInputs::globals(&dh);
     let mut dmabuf_state = DmabufState::new();
     let dmabuf_global = dmabuf_global(&mut dmabuf_state, &dh);
     let mut seat: Seat<Hub> = seat_state.new_wl_seat(&dh, "chathub");
@@ -394,6 +406,7 @@ pub fn run(w: Wiring) {
         quitting: None,
         clipboard: crate::clipboard::Bridge::new(clip_tx),
         app_copy: None,
+        text_inputs: Default::default(),
     };
     event_loop
         .run(None, &mut hub, |hub| {
@@ -617,6 +630,8 @@ impl Hub {
             }
             Input::Web(r) => self.browser.request(r),
             Input::Zoom(id, z) => self.browser.set_zoom(&id, z),
+            Input::Ime(ImeText::Preedit(text, cursor)) => self.text_inputs.preedit(&text, cursor),
+            Input::Ime(ImeText::Commit(text)) => self.text_inputs.commit(&text),
             Input::Quit => {
                 self.sup.stop_all();
                 self.browser.stop();
@@ -890,7 +905,35 @@ impl Hub {
             windows: with_windows,
             apps,
             socket: self.socket.clone(),
+            ime: self.ime_caret(),
         }
+    }
+
+    /// Where the input method's candidate window goes: the caret of the text field that takes
+    /// its text, in content points (the window's top-left when the app gives no caret).
+    fn ime_caret(&self) -> Option<(f32, f32, f32, f32)> {
+        let field = self.text_inputs.field()?;
+        let mut root = field.surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        let window = self
+            .space
+            .elements()
+            .find(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root))?;
+        let origin = self.space.element_location(window)? - window.geometry().loc;
+        let (x, y, w, h) = field.rect.unwrap_or((0, 0, 1, 20));
+        let (x, y) = (origin.x + x, origin.y + y);
+        let on_screen = x >= 0 && y >= 0 && x < self.size.0 && y < self.size.1;
+        on_screen.then_some((x as f32, y as f32, w.max(1) as f32, h.max(1) as f32))
+    }
+
+    pub(crate) fn text_inputs(&mut self) -> &mut crate::textinput::TextInputs {
+        &mut self.text_inputs
+    }
+
+    pub(crate) fn text_input_changed(&mut self) {
+        self.dirty = true;
     }
 
     fn collect(&self, root: &WlSurface, origin: Point<i32, Logical>, out: &mut Vec<Layer>) {
@@ -1377,6 +1420,8 @@ impl SeatHandler for Hub {
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         let client = focused.and_then(|s| self.dh.get_client(s.id()).ok());
         set_data_device_focus(&self.dh, seat, client);
+        self.text_inputs.set_focus(focused);
+        self.dirty = true;
     }
 }
 impl Hub {

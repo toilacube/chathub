@@ -21,6 +21,7 @@ mod status;
 mod supervisor;
 #[cfg(test)]
 mod testutil;
+mod textinput;
 mod theme;
 mod ui;
 mod web;
@@ -625,6 +626,27 @@ fn key_down(s: &mut Hub, ev: &KeyEvent, _: &mut Tx) -> bool {
     true
 }
 
+/// Whether the app's text field takes the input method now: nothing of Chathub's own on top.
+pub fn ime_wanted(s: &Hub) -> bool {
+    s.overlay == Overlay::None && s.menu.is_none() && s.scene.ime.is_some()
+}
+
+/// The desktop's input method composed something for the app's text field.
+fn on_ime(s: &mut Hub, ime: &rune::Ime, _: &mut Tx) -> bool {
+    let text = match ime {
+        rune::Ime::Preedit(text, cursor, _) => comp::ImeText::Preedit(text.clone(), *cursor),
+        rune::Ime::Commit(text) => comp::ImeText::Commit(text.clone()),
+        _ => return false,
+    };
+    // A composition still open when the field went away ends here: an empty preedit is still
+    // sent (it clears what the app shows), a commit is dropped with nowhere to go.
+    if !ime_wanted(s) && !matches!(&text, comp::ImeText::Preedit(t, _) if t.is_empty()) {
+        return false;
+    }
+    s.send(Input::Ime(text));
+    true
+}
+
 pub fn key_up(s: &mut Hub, ev: &KeyEvent, _: &mut Tx) -> bool {
     if let Some((code, None)) = keymap::evdev(&ev.key) {
         if s.held.remove(&code) {
@@ -952,6 +974,7 @@ fn main() {
     let mut app = RuneApp::new(spec)
         .modifier_keys()
         .on_key_capture(key_down)
+        .on_ime(on_ime)
         .on_focus(focus)
         .keep_running()
         .on_reopen(reopen)

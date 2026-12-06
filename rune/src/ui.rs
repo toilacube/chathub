@@ -392,6 +392,11 @@ fn content(s: &Hub, p: &Palette) -> El {
         })
         .on_key_up(crate::key_up)
         .children(layers);
+    // The app's text field has the keyboard: the desktop's input method turns on, its candidate
+    // window at the field's caret, and what it composes goes to the app (`crate::on_ime`).
+    if let (Some((x, y, w, h)), true) = (s.scene.ime, crate::ime_wanted(s)) {
+        content = content.child(el().key("ime-caret").absolute(x, y).w(w).h(h).ime_cursor());
+    }
     for pane in &s.panes {
         let Some(row) = s.model.index_of(&pane.id) else {
             continue;
