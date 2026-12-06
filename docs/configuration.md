@@ -1,0 +1,50 @@
+# Configuration
+
+Settings are saved in `~/.config/chathub-rune/settings.ini`, the web profiles
+in `~/.local/share/chathub-rune/web` (with snap Chromium:
+`~/snap/chromium/common/chathub-rune-web`). The `-rune` names keep them apart
+from the legacy Qt app's.
+
+## Environment variables
+
+| Variable | Default | What |
+| --- | --- | --- |
+| `CHATHUB_SETTINGS` | `~/.config/chathub-rune/settings.ini` | settings file |
+| `CHATHUB_WEB_PROFILE` | see above | Chromium user data directory |
+| `CHATHUB_DOWNLOADS` | `~/Downloads` | where downloads land |
+| `CHATHUB_CHROMIUM` | `/usr/lib/chromium/chromium`, else `/usr/lib/chromium-browser/chromium-browser`, else `/snap/bin/chromium`, else `chromium` on `PATH` | browser binary (the `/usr/lib` binaries run directly, so `chromium-flags.conf` stays out) |
+| `CHATHUB_WEB_FLAGS` | none | extra Chromium switches, e.g. `--disable-gpu` |
+| `CHATHUB_WEB_<ID>` | the service's site | web address of `MESSENGER`, `WHATSAPP` or `X` |
+| `CHATHUB_APP_<ID>` | the installed app | `"program args"` for `TELEGRAM`, `SLACK` or `ZALO` |
+| `CHATHUB_PROFILE_DIR` | none | a separate profile per desktop app |
+| `CHATHUB_LANGUAGE` | the Omarchy language | `en` or `vi` |
+| `CHATHUB_WAYLAND_SOCKET` | `chathub-rune-$USER` | the compositor's socket; the control socket is `$XDG_RUNTIME_DIR/<it>.control`; snaps get `wayland-0-<it>` |
+| `CHATHUB_INSTANCE_ID` | `dev.chathub.Rune` | single-instance id |
+| `CHATHUB_RENDER_NODE` | `/dev/dri/renderD128` | GPU offered to the apps for dmabuf |
+| `CHATHUB_CLIPBOARD=off` | on | no clipboard bridge with the desktop |
+| `CHATHUB_WL_PASTE` / `CHATHUB_WL_COPY` | `wl-paste` / `wl-copy` | clipboard commands |
+| `CHATHUB_HIBERNATE_MS` / `CHATHUB_HIBERNATE_CHECK_MS` | 15 min / 30 s | sleep timeout and how often it is checked |
+| `CHATHUB_DESKTOP=log` | off | log notifications and links instead of showing them; no tray |
+| `CHATHUB_DEBUG=1` | off | log commits, input, page logs and CDP traffic |
+
+## Where the desktop apps are found
+
+| App | Looked for, in order |
+| --- | --- |
+| Telegram Desktop | `~/.local/share/telegram/Telegram/Telegram` (telegram.org's build), `/usr/bin/telegram-desktop`, `/snap/bin/telegram-desktop` |
+| Slack | `~/.local/share/slack-desktop/slack` (slack.com's `.deb` unpacked), `/usr/lib/slack/slack`, `/snap/bin/slack` |
+| Zalo | `~/.local/bin/zalo`, `/usr/bin/zalo` (zalo-linux: Zalo's official app repackaged for Linux, not published yet) |
+
+An app already open outside Chathub stays there; Chathub says so and takes it
+over when asked, or when that copy quits.
+
+## Start at login
+
+Hyprland (`~/.config/hypr/autostart.conf`):
+
+```
+exec-once = uwsm-app -- chathub --hidden
+```
+
+GNOME and others: a desktop entry in `~/.config/autostart` with
+`Exec=chathub --hidden`.

@@ -70,6 +70,33 @@ zalo-linux installs. The harness never runs that binary as it is (it would
 start Zalo): it stages a copy whose `resources/app` is the small test app in
 `tests/ui/v1app`. Without one the scenario is skipped.
 
+## Ubuntu 24.04
+
+Every scenario also passes on Ubuntu 24.04 (a VM without a GPU: Vulkan on
+llvmpipe from `mesa-vulkan-drivers`) with Chromium from its snap and Electron
+22 from electron's releases. The apt packages:
+
+```sh
+sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev \
+  libfontconfig1-dev mesa-vulkan-drivers foot wl-clipboard libnotify-bin xdg-utils
+sudo snap install chromium
+```
+
+Snap Chromium does not start without a session bus, which the harness turns
+off, and cannot write to the snap's own `/tmp` the harness reads back. On a
+machine with no desktop to disturb:
+
+```sh
+mkdir -p ~/uitmp
+CHATHUB_TEST_SESSION_BUS=1 TMPDIR=$HOME/uitmp bin/test
+# the installed .deb instead of the build:
+CHATHUB_TEST_SESSION_BUS=1 TMPDIR=$HOME/uitmp CHATHUB_BIN=/usr/bin/chathub \
+  python3 -I tests/ui/run.py smoke input
+```
+
+The Telegram and Slack snaps were checked by hand in the same VM: both start
+inside Chathub, show their first screen, and stop when it quits.
+
 ## Writing a scenario
 
 A script is a JSON list of timed events:

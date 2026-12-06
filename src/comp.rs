@@ -313,15 +313,37 @@ pub fn run(w: Wiring) {
     };
     let socket_name = socket.socket_name().to_string_lossy().into_owned();
     let lh = event_loop.handle();
-    lh.insert_source(socket, |stream, _, hub: &mut Hub| {
+    let accept = |stream, _: &mut (), hub: &mut Hub| {
         if let Err(e) = hub
             .dh
             .insert_client(stream, Arc::new(ClientState::default()))
         {
             eprintln!("[comp] insert_client: {e}");
         }
-    })
-    .expect("socket source");
+    };
+    lh.insert_source(socket, accept).expect("socket source");
+    // A snap (Ubuntu's Chromium, the Telegram and Slack snaps) may connect only to
+    // `$XDG_RUNTIME_DIR/wayland-<digit>…`, so snaps get a second name of the same display.
+    // Chromium gets it as a full path (the snap has an XDG_RUNTIME_DIR of its own); the apps'
+    // launchers want the name.
+    let web_snap = web::snap_name(&w.web.program).is_some();
+    let mut snap_socket = String::new();
+    let mut web_socket = socket_name.clone();
+    if web_snap || w.apps.iter().any(|a| a.snap) {
+        let name = format!("wayland-0-{socket_name}");
+        match ListeningSocketSource::with_name(&name) {
+            Ok(s) => {
+                lh.insert_source(s, accept).expect("socket source");
+                eprintln!("[comp] snaps connect to {name}");
+                if web_snap {
+                    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+                    web_socket = format!("{dir}/{name}");
+                }
+                snap_socket = name;
+            }
+            Err(e) => eprintln!("[comp] socket {name}: {e}"),
+        }
+    }
     lh.insert_source(
         Generic::new(display, Interest::READ, CMode::Level),
         |_, display, hub: &mut Hub| {
@@ -371,9 +393,13 @@ pub fn run(w: Wiring) {
         })
     };
     let mut web_cfg = w.web;
-    web_cfg.socket = socket_name.clone();
+    web_cfg.socket = web_socket;
     let mut hub = Hub {
-        sup: Supervisor::new(w.apps, socket_name.clone()),
+        sup: {
+            let mut sup = Supervisor::new(w.apps, socket_name.clone());
+            sup.set_snap_socket(snap_socket);
+            sup
+        },
         browser: Browser::new(web_cfg, web_event),
         last_popup,
         socket: socket_name,

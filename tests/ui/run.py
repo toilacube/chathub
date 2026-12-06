@@ -286,6 +286,11 @@ def run(name: str, lang: str, keep: bool) -> bool:
             "CHATHUB_WEB_X": page + "#X",
         }
     )
+    # Snap Chromium (Ubuntu's) cannot start without a session bus. Only for a machine with no
+    # desktop of its own to disturb, such as a test VM.
+    # (bin/test has turned the bus off by then, so it is the user's bus at its usual place.)
+    if os.environ.get("CHATHUB_TEST_SESSION_BUS") == "1":
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={os.environ.get('XDG_RUNTIME_DIR', '')}/bus"
     stand_ins(tmp, env)
     # The test inherits the desktop's WAYLAND_DISPLAY: without this the clipboard bridge would
     # read and write the user's real clipboard. A fake one in a directory takes its place.
