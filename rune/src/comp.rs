@@ -45,10 +45,12 @@ use smithay::wayland::compositor::{
 };
 use smithay::wayland::dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf};
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
-use smithay::wayland::selection::SelectionHandler;
 use smithay::wayland::selection::data_device::{
-    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler, set_data_device_focus,
+    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler, clear_data_device_selection,
+    current_data_device_selection_userdata, request_data_device_client_selection, set_data_device_focus,
+    set_data_device_selection,
 };
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData};
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
@@ -121,6 +123,7 @@ pub enum Input {
     Restart(String),
     Web(web::Request),
     Zoom(String, f64),
+    Ime(ImeText),
     Quit,
 }
 
@@ -152,6 +155,8 @@ pub struct Scene {
     pub windows: Vec<String>,
     pub apps: Vec<AppState>,
     pub socket: String,
+    /// The caret of the app's text field that takes the input method, when one is on.
+    pub ime: Option<(f32, f32, f32, f32)>,
 }
 
 impl Scene {
@@ -162,10 +167,17 @@ impl Scene {
             .map(|l| (l.id, l.x as i32, l.y as i32, l.w as i32, l.h as i32))
             .collect();
         format!(
-            "{layers:?}{:?}{:?}{:?}{:?}{}",
-            self.cursor, self.titles, self.windows, self.apps, self.socket
+            "{layers:?}{:?}{:?}{:?}{:?}{}{:?}",
+            self.cursor, self.titles, self.windows, self.apps, self.socket, self.ime
         )
     }
+}
+
+/// What the desktop's input method composed, for the app's text field.
+#[derive(Debug)]
+pub enum ImeText {
+    Preedit(String, Option<(usize, usize)>),
+    Commit(String),
 }
 
 /// How the compositor reaches the rest of the app.
@@ -235,6 +247,15 @@ pub struct Hub {
     signal: LoopSignal,
     quit_done: Option<Box<dyn FnOnce() + Send>>,
     quitting: Option<Instant>,
+    clipboard: Option<crate::clipboard::Bridge>,
+    /// The type an app's new copy goes to the desktop as, read on the next tick.
+    app_copy: Option<String>,
+    /// The client that had the keyboard when it copied: while it is connected, it serves its
+    /// copy itself (a closed menu or dialog of a running app changes nothing).
+    copied_in: Option<ClientId>,
+    /// The desktop's types for that copy, once it came back from the desktop.
+    copy_on_desktop: Vec<String>,
+    text_inputs: crate::textinput::TextInputs,
 }
 
 #[derive(Default)]
@@ -258,6 +279,7 @@ pub fn run(w: Wiring) {
     let mut seat_state = SeatState::new();
     let data_device_state = DataDeviceState::new::<Hub>(&dh);
     let decoration_state = XdgDecorationState::new::<Hub>(&dh);
+    crate::textinput::TextInputs::globals(&dh);
     let mut dmabuf_state = DmabufState::new();
     let dmabuf_global = dmabuf_global(&mut dmabuf_state, &dh);
     let mut seat: Seat<Hub> = seat_state.new_wl_seat(&dh, "chathub");
@@ -320,6 +342,13 @@ pub fn run(w: Wiring) {
         },
     )
     .expect("timer");
+    let (clip_tx, clip_rx) = smithay::reexports::calloop::channel::channel();
+    lh.insert_source(clip_rx, |ev, _, hub: &mut Hub| {
+        if let ChannelEvent::Msg(ev) = ev {
+            hub.clipboard_event(ev);
+        }
+    })
+    .expect("clipboard source");
 
     eprintln!("[comp] listening on {socket_name}");
     let last_popup: Arc<Mutex<Option<String>>> = Arc::default();
@@ -380,6 +409,11 @@ pub fn run(w: Wiring) {
         signal: event_loop.get_signal(),
         quit_done: Some(w.quit_done),
         quitting: None,
+        clipboard: crate::clipboard::Bridge::new(clip_tx),
+        app_copy: None,
+        copied_in: None,
+        copy_on_desktop: Vec::new(),
+        text_inputs: Default::default(),
     };
     event_loop
         .run(None, &mut hub, |hub| {
@@ -603,6 +637,8 @@ impl Hub {
             }
             Input::Web(r) => self.browser.request(r),
             Input::Zoom(id, z) => self.browser.set_zoom(&id, z),
+            Input::Ime(ImeText::Preedit(text, cursor)) => self.text_inputs.preedit(&text, cursor),
+            Input::Ime(ImeText::Commit(text)) => self.text_inputs.commit(&text),
             Input::Quit => {
                 self.sup.stop_all();
                 self.browser.stop();
@@ -876,7 +912,39 @@ impl Hub {
             windows: with_windows,
             apps,
             socket: self.socket.clone(),
+            ime: self.ime_caret(),
         }
+    }
+
+    /// Where the input method's candidate window goes: the caret of the text field that takes
+    /// its text, in content points (the window's top-left when the app gives no caret).
+    fn ime_caret(&self) -> Option<(f32, f32, f32, f32)> {
+        let field = self.text_inputs.field()?;
+        let mut root = field.surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        // A field in a popup (not a window in the space) still takes the text; the candidate
+        // window then sits at the content area's corner.
+        let origin = self
+            .space
+            .elements()
+            .find(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root))
+            .and_then(|w| Some(self.space.element_location(w)? - w.geometry().loc))
+            .unwrap_or_default();
+        let (x, y, w, h) = field.rect.unwrap_or((0, 0, 1, 20));
+        // Scrolled out of sight, the caret is kept on screen: the field is still on.
+        let x = (origin.x + x).clamp(0, (self.size.0 - 1).max(0));
+        let y = (origin.y + y).clamp(0, (self.size.1 - 1).max(0));
+        Some((x as f32, y as f32, w.max(1) as f32, h.max(1) as f32))
+    }
+
+    pub(crate) fn text_inputs(&mut self) -> &mut crate::textinput::TextInputs {
+        &mut self.text_inputs
+    }
+
+    pub(crate) fn text_input_changed(&mut self) {
+        self.dirty = true;
     }
 
     fn collect(&self, root: &WlSurface, origin: Point<i32, Logical>, out: &mut Vec<Layer>) {
@@ -935,6 +1003,9 @@ impl Hub {
         }
         self.space.refresh();
         self.popups.cleanup();
+        if self.app_copy.is_some() {
+            self.take_app_copy();
+        }
 
         let (due, later): (Vec<_>, Vec<_>) = self
             .recopy
@@ -956,6 +1027,10 @@ impl Hub {
             self.last_slow_tick = Instant::now();
             self.sup.tick();
             self.browser.tick();
+            if let Some(c) = self.clipboard.as_mut() {
+                c.tick();
+            }
+            self.orphaned_copy();
             self.dirty = true;
         }
         if let Some(since) = self.quitting {
@@ -1357,10 +1432,103 @@ impl SeatHandler for Hub {
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         let client = focused.and_then(|s| self.dh.get_client(s.id()).ok());
         set_data_device_focus(&self.dh, seat, client);
+        self.text_inputs.set_focus(focused);
+        self.dirty = true;
     }
 }
+impl Hub {
+    /// Sends the app's new copy (its best type) to the desktop.
+    fn take_app_copy(&mut self) {
+        let (Some(mime), Some(bridge)) = (self.app_copy.take(), self.clipboard.as_mut()) else {
+            return;
+        };
+        let (read, write) = match std::io::pipe() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("[clipboard] pipe: {e}");
+                return;
+            }
+        };
+        match request_data_device_client_selection(&self.seat, mime.clone(), write.into()) {
+            Ok(()) => {
+                eprintln!("[clipboard] app copy: {mime}");
+                bridge.copy_from(mime, read);
+            }
+            // Replaced in the meantime (by the desktop's copy, or cleared).
+            Err(e) => eprintln!("[clipboard] app copy {mime}: {e}"),
+        }
+    }
+
+    fn clipboard_event(&mut self, ev: crate::clipboard::Event) {
+        let Some(bridge) = self.clipboard.as_mut() else {
+            return;
+        };
+        match ev {
+            crate::clipboard::Event::WatchEnded => bridge.watch_ended(),
+            crate::clipboard::Event::Desktop(types) => {
+                if bridge.is_echo() {
+                    // The app's own copy: it serves it while it runs (`orphaned_copy` after).
+                    self.copy_on_desktop = types;
+                    // The app may be gone already (the echo comes after the read and wl-copy).
+                    self.orphaned_copy();
+                    return;
+                }
+                self.copied_in = None;
+                self.copy_on_desktop.clear();
+                if !types.is_empty() {
+                    eprintln!("[clipboard] desktop copy: {}", types.join(", "));
+                    set_data_device_selection(&self.dh, &self.seat, types, ());
+                } else if current_data_device_selection_userdata(&self.seat).is_some() {
+                    // The desktop's clipboard was emptied; an app's own copy stays.
+                    clear_data_device_selection(&self.dh, &self.seat);
+                }
+            }
+        }
+    }
+
+    /// The app that copied has quit, restarted or fallen asleep: its copy went with it, but the
+    /// desktop still holds it, so the desktop's copy takes its place for the other apps.
+    /// (Smithay drops a dead source without telling, and the desktop has nothing new to say.)
+    fn orphaned_copy(&mut self) {
+        let Some(client) = self.copied_in.clone() else {
+            return;
+        };
+        // Gone before its copy came back from the desktop: wait for that echo.
+        if self.dh.backend_handle().get_client_data(client).is_ok() || self.copy_on_desktop.is_empty() {
+            return;
+        }
+        self.copied_in = None;
+        let types = std::mem::take(&mut self.copy_on_desktop);
+        eprintln!("[clipboard] the app that copied is gone: the desktop's copy stands in");
+        set_data_device_selection(&self.dh, &self.seat, types, ());
+    }
+}
+
 impl SelectionHandler for Hub {
     type SelectionUserData = ();
+
+    /// An app copied: its copy goes to the desktop too, once Smithay has made it the selection
+    /// (it calls this just before; the next tick reads it).
+    fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
+        if ty != SelectionTarget::Clipboard || self.clipboard.is_none() {
+            return;
+        }
+        self.app_copy = source.and_then(|s| crate::clipboard::pick(&s.mime_types()));
+        // Only the client with the keyboard can set the selection.
+        self.copied_in = self.app_copy.as_ref().and_then(|_| {
+            let focus = self.seat.get_keyboard()?.current_focus()?;
+            Some(self.dh.get_client(focus.id()).ok()?.id())
+        });
+        self.copy_on_desktop.clear();
+    }
+
+    /// An app pastes the desktop's copy.
+    fn send_selection(&mut self, ty: SelectionTarget, mime_type: String, fd: std::os::fd::OwnedFd, _seat: Seat<Self>, _: &()) {
+        if let (SelectionTarget::Clipboard, Some(bridge)) = (ty, self.clipboard.as_ref()) {
+            eprintln!("[clipboard] paste in an app: {mime_type}");
+            bridge.paste_into(&mime_type, fd);
+        }
+    }
 }
 impl DataDeviceHandler for Hub {
     fn data_device_state(&self) -> &DataDeviceState {

@@ -1,6 +1,8 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>Chathub web test</title>
+<!-- The sidebar takes the page's icon: a blue speech bubble with a white "T". -->
+<link rel="icon" sizes="64x64" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M8 10h48a4 4 0 0 1 4 4v28a4 4 0 0 1-4 4H26l-12 10v-10H8a4 4 0 0 1-4-4V14a4 4 0 0 1 4-4z' fill='%232f6fde'/%3E%3Ctext x='32' y='38' font-size='24' font-family='sans-serif' font-weight='bold' fill='white' text-anchor='middle'%3ET%3C/text%3E%3C/svg%3E">
 <!-- A stand-in web service for the UI tests: each button exercises one thing Chathub does for a
      web app (badge, notification, popup, external link, download). The buttons sit at fixed
      window coordinates: x=248 and y=52/124/196/268/340/412 with the 64 pt sidebar. -->
@@ -12,6 +14,8 @@
     text-align: center; line-height: 56px; text-decoration: none; cursor: pointer; }
   #out { position: absolute; left: 380px; top: 24px; right: 24px; white-space: pre-wrap;
     font: 16px monospace; background: #fff; border-radius: 10px; padding: 16px; min-height: 200px; }
+  #field { position: absolute; left: 24px; top: 480px; width: 320px; height: 48px; box-sizing: border-box;
+    font: 18px sans-serif; padding: 0 12px; border: 2px solid #2f6fde; border-radius: 10px; }
   #name { position: absolute; left: 24px; bottom: 24px; font: bold 28px sans-serif; color: #2f6fde; }
 </style>
 <div class="col">
@@ -22,6 +26,8 @@
   <a class="btn" id="dl" download="chathub-test.txt" href="data:text/plain,hello%20from%20chathub" onclick="log('download')">Download</a>
   <button id="clear" onclick="navigator.clearAppBadge(); log('clearAppBadge()')">Clear badge</button>
 </div>
+<!-- A text field (window x=248, y=504): what is typed, composed or pasted into it reaches the log. -->
+<input id="field" placeholder="Type here">
 <div id="out"></div>
 <div id="name"></div>
 <script>
@@ -30,9 +36,14 @@
   document.getElementById('name').textContent = name;
   document.title = name;
   function log(s) { out.textContent += s + '\n'; }
+  const field = document.getElementById('field');
+  field.addEventListener('input', () => console.info('chathub:log:field ' + field.value));
+  field.addEventListener('compositionupdate', e => console.info('chathub:log:composing ' + e.data));
   log('Notification.permission = ' + Notification.permission);
   log('Notification is shim: ' + (Notification.name === 'ChathubNotification'));
   log('zoom = ' + (document.documentElement.style.zoom || '1'));
+  addEventListener('load', () => setTimeout(() => log('viewport ' + innerWidth + 'x' + innerHeight
+    + ', dpr ' + devicePixelRatio + ', page height ' + document.scrollingElement.scrollHeight), 500));
   function notify() {
     const n = new Notification('Lan', { body: 'Tối nay đi ăn không?' });
     n.onclick = () => log('notification clicked -> page opened the chat');

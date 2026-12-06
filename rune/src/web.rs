@@ -143,6 +143,11 @@ pub enum Event {
         file: String,
         state: String,
     },
+    /// The icon of a service's page, as PNG.
+    Icon {
+        service: String,
+        png: Vec<u8>,
+    },
     /// The browser exited (it is started again while services want it).
     Exited(String),
     Log(String),
@@ -537,6 +542,32 @@ impl Drop for Browser {
     }
 }
 
+/// Standard base64 (as `canvas.toDataURL` writes it), or None if it is not.
+fn base64(s: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let s = s.trim_end_matches('=').as_bytes();
+    if s.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    for chunk in s.chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= u32::from(value(c)?) << (18 - 6 * i);
+        }
+        let bytes = n.to_be_bytes();
+        out.extend_from_slice(&bytes[1..chunk.len()]);
+    }
+    Some(out)
+}
+
 fn zoom_js(z: f64) -> String {
     format!(
         "(() => {{ try {{ localStorage.setItem('__chathubZoom', '{z}'); }} catch (e) {{}} \
@@ -777,6 +808,12 @@ fn read_loop(mut r: BufReader<PipeReader>, wire: Wire, shared: Arc<Mutex<Shared>
                     });
                 } else if let Some(v) = text.strip_prefix("chathub:log:") {
                     emit(Event::Log(format!("{service}: {v}")));
+                } else if let Some(v) = text.strip_prefix("chathub:icon:data:image/png;base64,") {
+                    // Only the service's own page names its icon, not a popup it opened.
+                    let main = sh.pages.values().any(|(_, s, m)| *s == session && *m);
+                    if let Some(png) = base64(v).filter(|_| main) {
+                        emit(Event::Icon { service, png });
+                    }
                 }
             }
             "Browser.downloadWillBegin" => {
@@ -832,6 +869,16 @@ mod tests {
             url: url.into(),
             hosts: hosts.iter().map(|h| h.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn reads_the_icons_base64() {
+        assert_eq!(base64("aGVsbG8=").as_deref(), Some(&b"hello"[..]));
+        assert_eq!(base64("aGk").as_deref(), Some(&b"hi"[..]));
+        assert_eq!(base64("iVBORw0KGgo=").as_deref(), Some(&b"\x89PNG\r\n\x1a\n"[..]));
+        assert_eq!(base64("").as_deref(), Some(&b""[..]));
+        assert_eq!(base64("a"), None);
+        assert_eq!(base64("a*bc"), None);
     }
 
     #[test]

@@ -5,3 +5,4 @@
 *.pkg.tar.*
 /rune/target/
 /rune/tests/ui/shots/
+__pycache__/

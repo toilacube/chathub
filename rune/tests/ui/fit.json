@@ -1,0 +1,10 @@
+[
+  {"t": 6.0, "type": "click", "x": 32, "y": 196},
+  {"t": 10.0, "type": "mark", "name": "01-messenger"},
+  {"t": 10.5, "type": "resize", "dw": -300, "dh": -250, "dur": 0.6},
+  {"t": 14.0, "type": "mark", "name": "02-smaller"},
+  {"t": 14.5, "type": "resize", "dw": 200, "dh": 150, "dur": 0.6},
+  {"t": 18.0, "type": "mark", "name": "03-larger"},
+  {"t": 19.0, "type": "mark", "name": "99-end"},
+  {"t": 19.0, "type": "key", "name": "q", "ctrl": true}
+]

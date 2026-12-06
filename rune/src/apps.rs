@@ -20,6 +20,8 @@ pub struct App {
     pub exe: String,
     /// Arguments that ask a running copy to quit (Telegram's -quit); others get SIGTERM.
     pub quit_args: Vec<String>,
+    /// The app's icon file for the sidebar (PNG), when it is installed; empty: none found.
+    pub icon: String,
 }
 
 pub type Env = HashMap<String, String>;
@@ -67,6 +69,13 @@ pub fn apps(env: &Env) -> Vec<App> {
             .map(|d| format!("{d}/{rel}"))
             .collect::<Vec<_>>()
     };
+    // The icons the apps install, as the Qt app finds them.
+    let icon = |user: &[&str], system: &[&str]| {
+        let mut paths: Vec<String> = user.iter().flat_map(|r| in_data(r)).collect();
+        paths.extend(system.iter().map(|s| s.to_string()));
+        first_existing(&paths)
+    };
+    const ICONS: &str = "icons/hicolor/512x512/apps";
 
     let mut telegram = App {
         id: "telegram".into(),
@@ -86,6 +95,16 @@ pub fn apps(env: &Env) -> Vec<App> {
     }
     telegram.exe = canonical(&telegram.program);
     telegram.quit_args = vec!["-quit".into()];
+    telegram.icon = icon(
+        &[
+            "icons/hicolor/256x256/apps/org.telegram.desktop.png",
+            &format!("{ICONS}/telegram.png"),
+        ],
+        &[
+            "/usr/share/icons/hicolor/512x512/apps/org.telegram.desktop.png",
+            "/usr/share/icons/hicolor/256x256/apps/telegram.png",
+        ],
+    );
 
     let mut slack = App {
         id: "slack".into(),
@@ -106,6 +125,10 @@ pub fn apps(env: &Env) -> Vec<App> {
         slack.missing = "The Slack app is not installed. Unpack slack.com's .deb into ~/.local/share/slack-desktop, or install slack-desktop.".into();
     }
     slack.exe = canonical(&slack.program);
+    slack.icon = icon(
+        &[&format!("{ICONS}/slack.png")],
+        &["/usr/share/pixmaps/slack.png"],
+    );
 
     let mut zalo = App {
         id: "zalo".into(),
@@ -126,6 +149,10 @@ pub fn apps(env: &Env) -> Vec<App> {
     }
     // The launcher execs zalo-linux's Electron, so the running copy is that Electron.
     zalo.exe = "/zalo-linux/**/electron".into();
+    zalo.icon = icon(
+        &[&format!("{ICONS}/zalo-linux.png")],
+        &["/usr/share/icons/hicolor/512x512/apps/zalo-linux.png"],
+    );
 
     let mut out = vec![zalo, slack, telegram];
     for app in &mut out {
@@ -229,6 +256,7 @@ mod tests {
         let h = home.to_string_lossy().to_string();
         write(&format!("{h}/.local/share/telegram/Telegram/Telegram"));
         write(&format!("{h}/.local/share/slack-desktop/slack"));
+        write(&format!("{h}/.local/share/icons/hicolor/512x512/apps/slack.png"));
         let mut env = Env::new();
         env.insert("HOME".into(), h.clone());
         env.insert("XDG_DATA_HOME".into(), format!("{h}/elsewhere"));
@@ -246,6 +274,17 @@ mod tests {
         );
         assert_eq!(found["telegram"].args, vec!["-workdir", "/p/telegram"]);
         assert!(found["telegram"].missing.is_empty());
+        // The sidebar shows the icon an app installed, else its letter.
+        assert_eq!(
+            found["slack"].icon,
+            format!("{h}/.local/share/icons/hicolor/512x512/apps/slack.png")
+        );
+        assert!(
+            found["zalo"].icon.is_empty()
+                || found["zalo"].icon.starts_with("/usr/share/"),
+            "{}",
+            found["zalo"].icon
+        );
         assert!(
             found["slack"]
                 .args

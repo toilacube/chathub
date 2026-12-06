@@ -223,10 +223,27 @@ fn service_button(
     beside: bool,
     svc: &crate::model::Service,
 ) -> El {
+    // The app's or page's icon on a plain tile, as in the Qt app; its letter on its colour until
+    // the icon is there.
+    let icon = s
+        .icons
+        .get(svc.spec.id)
+        .filter(|i| i.size().is_some());
+    let tile_color = match icon {
+        Some(_) if current || beside => p.surface_active,
+        Some(_) => p.surface,
+        None => c(svc.spec.color),
+    };
     let tile_color = if svc.sleeping {
-        c(svc.spec.color).alpha(0.45)
+        tile_color.alpha(0.45)
     } else {
-        c(svc.spec.color)
+        tile_color
+    };
+    let inner = match icon {
+        Some(img) => el()
+            .size(crate::ICON_PT, crate::ICON_PT)
+            .pixels_fit(img.pixels(), SurfaceFit::Fit),
+        None => text(svc.initial()).font(type_::TITLE).color(Color::WHITE),
     };
     let mut tile = el()
         .key(format!("tile-{}", svc.spec.id))
@@ -234,7 +251,7 @@ fn service_button(
         .radius(10.0)
         .center()
         .fill(tile_color)
-        .child(text(svc.initial()).font(type_::TITLE).color(Color::WHITE));
+        .child(inner);
     if svc.sleeping {
         tile = tile.opacity(0.6);
     }
@@ -375,6 +392,11 @@ fn content(s: &Hub, p: &Palette) -> El {
         })
         .on_key_up(crate::key_up)
         .children(layers);
+    // The app's text field has the keyboard: the desktop's input method turns on, its candidate
+    // window at the field's caret, and what it composes goes to the app (`crate::on_ime`).
+    if let (Some((x, y, w, h)), true) = (s.scene.ime, crate::ime_wanted(s)) {
+        content = content.child(el().key("ime-caret").absolute(x, y).w(w).h(h).ime_cursor());
+    }
     for pane in &s.panes {
         let Some(row) = s.model.index_of(&pane.id) else {
             continue;
