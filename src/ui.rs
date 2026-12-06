@@ -30,6 +30,11 @@ pub struct Palette {
     pub badge: Color,
     pub accent: Color,
     pub on_accent: Color,
+    /// Grouped settings sit on cards a step away from the dialog.
+    pub card: Color,
+    /// A switch that is off: its track and knob.
+    pub track: Color,
+    pub knob: Color,
 }
 
 fn c(s: &str) -> Color {
@@ -55,6 +60,9 @@ pub fn palette(light: bool, accent: &str) -> Palette {
         badge: c(BADGE),
         accent: c(accent),
         on_accent: c(on_accent),
+        card: c(if light { "#f6f6f9" } else { "#16161b" }),
+        track: c(if light { "#cfcfd8" } else { "#3a3a46" }),
+        knob: c(if light { "#ffffff" } else { "#d4d4e0" }),
     }
 }
 
@@ -538,21 +546,31 @@ fn menu_item(p: &Palette, key: &str, label: String, f: impl Fn(&mut Hub) + 'stat
         .child(text(label).font(type_::BODY).color(p.text))
 }
 
+const HEADING: rune::TextStyle = rune::TextStyle::new(17.0, 600.0);
+const ROW_TITLE: rune::TextStyle = rune::TextStyle::new(13.0, 500.0);
+const CAPTION: rune::TextStyle = rune::TextStyle::new(12.0, 400.0);
+
+lucide!(
+    CLOSE,
+    "chathub-close",
+    r#"<path d="M18 6 6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+
 fn overlay_frame(p: &Palette, key: &str, title: String, w: f32, body: El) -> El {
     let header = row()
         .w_full()
         .justify_between()
         .center_y()
-        .child(text(title).font(type_::SECTION).color(p.text))
+        .child(text(title).font(HEADING).color(p.text))
         .child(
             el().key(format!("{key}-close"))
-                .h(30.0)
-                .px(12.0)
-                .radius(8.0)
+                .size(30.0, 30.0)
+                .radius(15.0)
                 .center()
-                .fill(p.surface_active)
+                .hover_fill(p.surface_active)
+                .help(tr("Close"))
                 .on_press(|s: &mut Hub| s.overlay = Overlay::None)
-                .child(text(tr("Close")).font(type_::LABEL).color(p.text)),
+                .child(icon(&CLOSE, 18.0).color(p.text_dim)),
         );
     el().key(format!("{key}-layer"))
         .absolute(0.0, 0.0)
@@ -565,138 +583,302 @@ fn overlay_frame(p: &Palette, key: &str, title: String, w: f32, body: El) -> El 
             col()
                 .key(key.to_string())
                 .w(w)
-                .padding(20.0)
-                .gap(14.0)
-                .radius(16.0)
+                .padding(24.0)
+                .gap(16.0)
+                .radius(18.0)
                 .fill(p.surface)
+                .outline(1.0, 0.0, p.border)
+                .shadow(12.0, 40.0, c("#000000").alpha(0.35))
                 .child(header)
                 .child(body),
         )
 }
 
-fn toggle(
+/// How a switch looks: the track takes the accent colour when on.
+fn switch_look(p: &Palette, on: bool) -> El {
+    let knob = el()
+        .absolute(if on { 20.0 } else { 2.0 }, 2.0)
+        .size(18.0, 18.0)
+        .radius(9.0)
+        .fill(if on { p.on_accent } else { p.knob })
+        .shadow(1.0, 3.0, c("#000000").alpha(0.25));
+    el().w(40.0)
+        .h(22.0)
+        .radius(11.0)
+        .fill(if on { p.accent } else { p.track })
+        .child(knob)
+}
+
+/// A switch on its own; `label` is its name for assistive technology.
+fn switch(
     p: &Palette,
     key: String,
     label: String,
     on: bool,
     f: impl Fn(&mut Hub, bool) + 'static,
 ) -> El {
-    let track = el()
-        .w(36.0)
-        .h(20.0)
-        .radius(10.0)
-        .fill(if on { p.accent } else { p.border })
-        .child(
-            el().absolute(if on { 18.0 } else { 2.0 }, 2.0)
-                .size(16.0, 16.0)
-                .radius(8.0)
-                .fill(if on { p.on_accent } else { p.icon }),
-        );
-    row()
+    switch_look(p, on)
         .key(key)
-        .gap(8.0)
-        .center_y()
+        .role("switch")
+        .label(label)
         .checked(on)
         .on_press(move |s: &mut Hub| f(s, !on))
-        .child(track)
-        .child(text(label).font(type_::BODY).color(p.text))
+}
+
+fn rule(p: &Palette) -> El {
+    el().w_full().h(1.0).fill(p.border)
+}
+
+fn section_title(p: &Palette, title: String) -> El {
+    el().px(4.0).pt(6.0).child(
+        text(title.to_uppercase())
+            .font(type_::SECTION)
+            .color(p.text_dim),
+    )
+}
+
+fn card(p: &Palette, key: &str, rows: Vec<El>) -> El {
+    let mut children = Vec::new();
+    for (i, r) in rows.into_iter().enumerate() {
+        if i > 0 {
+            children.push(rule(p));
+        }
+        children.push(r);
+    }
+    col()
+        .key(key.to_string())
+        .w_full()
+        .radius(12.0)
+        .fill(p.card)
+        .outline(1.0, 0.0, p.border)
+        .children(children)
+}
+
+/// A line of the general card: what it is and what it does, its switch at the right. The
+/// whole line is the switch.
+fn setting_row(
+    p: &Palette,
+    key: &str,
+    title: String,
+    detail: String,
+    on: bool,
+    f: impl Fn(&mut Hub, bool) + 'static,
+) -> El {
+    row()
+        .key(key.to_string())
+        .role("switch")
+        .label(title.clone())
+        .checked(on)
+        .on_press(move |s: &mut Hub| f(s, !on))
+        .w_full()
+        .px(16.0)
+        .py(10.0)
+        .gap(16.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .gap(2.0)
+                .child(text(title).font(ROW_TITLE).color(p.text))
+                .child(text(detail).font(CAPTION).color(p.text_dim).wrap()),
+        )
+        .child(switch_look(p, on))
+}
+
+/// The services table's columns after the name: On, Notifications, Sound, Sleep, Zoom.
+const COLUMNS: [f32; 5] = [56.0, 92.0, 76.0, 76.0, 116.0];
+
+fn cell(w: f32, child: Option<El>) -> El {
+    let c = el().w(w).center();
+    match child {
+        Some(x) => c.child(x),
+        None => c,
+    }
+}
+
+/// The service's icon on a small tile, its letter on its colour until the icon is there.
+fn service_tile(s: &Hub, p: &Palette, svc: &crate::model::Service) -> El {
+    let tile = el().size(30.0, 30.0).radius(8.0).center();
+    match s.icons.get(svc.spec.id).filter(|i| i.size().is_some()) {
+        Some(img) => tile.fill(p.surface).outline(1.0, 0.0, p.border).child(
+            el().size(20.0, 20.0)
+                .pixels_fit(img.pixels(), SurfaceFit::Fit),
+        ),
+        None => tile
+            .fill(c(svc.spec.color))
+            .child(text(svc.initial()).font(type_::TITLE).color(Color::WHITE)),
+    }
 }
 
 fn settings(s: &Hub, p: &Palette) -> El {
-    let rows = s.model.services().iter().enumerate().map(|(r, svc)| {
-        let id = svc.spec.id;
-        let mut controls = row().gap(16.0).center_y().child(toggle(
-            p,
-            format!("set-{id}-on"),
-            tr("On"),
-            svc.enabled,
-            move |s: &mut Hub, on| s.set_enabled(r, on),
-        ));
-        if svc.enabled {
-            controls = controls
-                .child(toggle(
-                    p,
-                    format!("set-{id}-notify"),
-                    tr("Notifications"),
-                    svc.notifications,
-                    move |s: &mut Hub, on| s.model.set_notifications(r, on),
-                ))
-                .child(toggle(
-                    p,
-                    format!("set-{id}-sound"),
-                    tr("Sound"),
-                    svc.sound,
-                    move |s: &mut Hub, on| s.model.set_sound(r, on),
-                ))
-                .child(toggle(
-                    p,
-                    format!("set-{id}-sleep"),
-                    tr("Sleep when unused"),
-                    svc.hibernate,
-                    move |s: &mut Hub, on| {
-                        s.model.set_hibernate(r, on);
-                        s.sync();
-                    },
-                ));
-        }
-        // Zoom sits on the name line, at the right: on the toggles' line it overflows once the
-        // labels are translated.
-        let mut name = row().w_full().justify_between().center_y().child(
-            row()
-                .gap(10.0)
-                .center_y()
-                .child(el().size(12.0, 12.0).radius(6.0).fill(c(svc.spec.color)))
-                .child(
-                    text(svc.spec.name)
-                        .font(type_::TITLE)
-                        .color(if svc.enabled { p.text } else { p.text_dim }),
-                ),
-        );
-        if svc.enabled && !svc.spec.native {
-            name = name.child(zoom_control(p, r, svc.zoom));
-        }
-        col()
-            .key(format!("set-{id}"))
-            .w_full()
-            .gap(8.0)
-            .py(10.0)
-            .child(name)
-            .child(controls)
-    });
-    let general = col()
-        .key("set-general")
-        .gap(8.0)
-        .child(toggle(p, "set-dnd".into(), tr("Do not disturb: no desktop notifications from any service"), s.model.do_not_disturb(), |s: &mut Hub, _| {
-            s.toggle_dnd()
-        }))
-        .child(toggle(p, "set-light".into(), tr("Light mode"), s.model.light_mode(), |s: &mut Hub, _| s.toggle_light()))
+    let general = card(
+        p,
+        "set-general",
+        vec![
+            setting_row(
+                p,
+                "set-dnd",
+                tr("Do not disturb"),
+                tr("No desktop notifications from any service"),
+                s.model.do_not_disturb(),
+                |s: &mut Hub, _| s.toggle_dnd(),
+            ),
+            setting_row(
+                p,
+                "set-light",
+                tr("Light mode"),
+                tr("A light window instead of a dark one"),
+                s.model.light_mode(),
+                |s: &mut Hub, _| s.toggle_light(),
+            ),
+        ],
+    );
+
+    let heads = [
+        tr("On"),
+        tr("Notifications"),
+        tr("Sound"),
+        tr("Sleep"),
+        tr("Zoom"),
+    ];
+    let header = row()
+        .w_full()
+        .px(16.0)
+        .py(8.0)
+        .center_y()
         .child(
-            text(trf(
-                "A sleeping service frees its memory after %1 minutes out of sight and gets no messages until you open it again, so leave it off for chats you need notifications from. Turning a service off unloads it entirely; you stay signed in.",
-                &[&s.model.hibernate_minutes().to_string()],
-            ))
-            .font(type_::BODY)
-            .color(p.text_dim)
-            .wrap(),
+            el().grow(1.0)
+                .child(text(tr("Service")).font(type_::LABEL).color(p.text_dim)),
+        )
+        .children(
+            heads
+                .into_iter()
+                .zip(COLUMNS)
+                .map(|(h, w)| cell(w, Some(text(h).font(type_::LABEL).color(p.text_dim)))),
         );
+    let mut rows = vec![header];
+    for (r, svc) in s.model.services().iter().enumerate() {
+        let id = svc.spec.id;
+        let on = svc.enabled;
+        let kind = if !on {
+            tr("Off")
+        } else if svc.spec.native {
+            tr("Desktop app")
+        } else {
+            tr("Web")
+        };
+        let name = row()
+            .grow(1.0)
+            .gap(12.0)
+            .center_y()
+            .child(service_tile(s, p, svc).opacity(if on { 1.0 } else { 0.5 }))
+            .child(
+                col()
+                    .gap(1.0)
+                    .child(text(svc.spec.name).font(ROW_TITLE).color(if on {
+                        p.text
+                    } else {
+                        p.text_dim
+                    }))
+                    .child(text(kind).font(CAPTION).color(p.text_dim)),
+            );
+        let only_on = |el: El| on.then_some(el);
+        let named = |column: &str| format!("{} {}", svc.spec.name, tr(column));
+        rows.push(
+            row()
+                .key(format!("set-{id}"))
+                .w_full()
+                .px(16.0)
+                .py(8.0)
+                .center_y()
+                .child(name)
+                .child(cell(
+                    COLUMNS[0],
+                    Some(switch(
+                        p,
+                        format!("set-{id}-on"),
+                        named("On"),
+                        on,
+                        move |s: &mut Hub, v| s.set_enabled(r, v),
+                    )),
+                ))
+                .child(cell(
+                    COLUMNS[1],
+                    only_on(switch(
+                        p,
+                        format!("set-{id}-notify"),
+                        named("Notifications"),
+                        svc.notifications,
+                        move |s: &mut Hub, v| s.model.set_notifications(r, v),
+                    )),
+                ))
+                .child(cell(
+                    COLUMNS[2],
+                    only_on(switch(
+                        p,
+                        format!("set-{id}-sound"),
+                        named("Sound"),
+                        svc.sound,
+                        move |s: &mut Hub, v| s.model.set_sound(r, v),
+                    )),
+                ))
+                .child(cell(
+                    COLUMNS[3],
+                    only_on(switch(
+                        p,
+                        format!("set-{id}-sleep"),
+                        named("Sleep"),
+                        svc.hibernate,
+                        move |s: &mut Hub, v| {
+                            s.model.set_hibernate(r, v);
+                            s.sync();
+                        },
+                    )),
+                ))
+                .child(cell(
+                    COLUMNS[4],
+                    if on && !svc.spec.native {
+                        Some(zoom_control(p, r, svc.zoom))
+                    } else {
+                        None
+                    },
+                )),
+        );
+    }
+    let services = card(p, "set-services", rows);
+    // Straight in the column: text wraps to its parent column's width.
+    let note = text(trf(
+        "A sleeping service frees its memory after %1 minutes out of sight and gets no messages until you open it again, so leave it off for chats you need notifications from. Turning a service off unloads it entirely; you stay signed in.",
+        &[&s.model.hibernate_minutes().to_string()],
+    ))
+    .font(CAPTION)
+    .color(p.text_dim)
+    .wrap();
     let body = col()
         .key("settings-body")
         .w_full()
-        .h(560.0)
+        // As tall as it needs, at most the window less the dialog's frame and a margin.
+        .max_h((s.size.1 as f32 - 130.0).max(240.0))
         .scroll(ScrollSpec::default())
-        .gap(4.0)
+        .gap(10.0)
+        .child(section_title(p, tr("General")))
         .child(general)
-        .children(rows);
-    overlay_frame(p, "settings", tr("Settings"), 720.0, body)
+        .child(section_title(p, tr("Services")))
+        .child(services)
+        .child(note);
+    // Narrower than the window, so a half-screen window still shows its sides.
+    let w = 760f32.min(s.size.0 as f32 - 32.0);
+    overlay_frame(p, "settings", tr("Settings"), w, body)
 }
 
 fn zoom_control(p: &Palette, r: usize, zoom: f64) -> El {
     let step = |key: String, label: &'static str, f: fn(f64) -> f64| {
         el().key(key)
-            .size(26.0, 26.0)
-            .radius(7.0)
+            .size(24.0, 24.0)
+            .radius(6.0)
             .center()
             .fill(p.surface_active)
+            .hover_fill(p.border)
             .on_press(move |s: &mut Hub| {
                 let z = f(s.model.service(r).zoom);
                 s.set_zoom(r, z);
@@ -705,17 +887,19 @@ fn zoom_control(p: &Palette, r: usize, zoom: f64) -> El {
     };
     let id = format!("zoom-{r}");
     row()
-        .gap(6.0)
+        .gap(4.0)
         .center_y()
-        .child(text(tr("Zoom")).font(type_::BODY).color(p.text))
+        .help(tr("Zoom"))
         .child(step(format!("{id}-out"), "−", |z| {
             crate::shortcuts::zoom_step(z, crate::shortcuts::Action::ZoomOut)
         }))
         .child(
-            text(format!("{}%", (zoom * 100.0).round()))
-                .key(format!("{id}-value"))
-                .font(type_::LABEL)
-                .color(p.text_dim),
+            el().w(44.0).center().child(
+                text(format!("{}%", (zoom * 100.0).round()))
+                    .key(format!("{id}-value"))
+                    .font(type_::LABEL)
+                    .color(p.text),
+            ),
         )
         .child(step(format!("{id}-in"), "+", |z| {
             crate::shortcuts::zoom_step(z, crate::shortcuts::Action::ZoomIn)
