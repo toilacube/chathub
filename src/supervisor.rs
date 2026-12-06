@@ -255,6 +255,12 @@ impl Supervisor {
     /// The environment of a native app: Chathub's display, Wayland for every toolkit, and the
     /// app's own additions.
     pub fn environment(&self, cmd: &mut Command, app: &App) {
+        // The apps' own bus is Chathub's proxy: what they open through xdg-open gets the
+        // desktop's back, or it would lose its bus (and quit) when Chathub does.
+        match std::env::var_os("DBUS_SESSION_BUS_ADDRESS") {
+            Some(bus) => cmd.env("CHATHUB_HOST_DBUS_SESSION_BUS_ADDRESS", bus),
+            None => cmd.env_remove("CHATHUB_HOST_DBUS_SESSION_BUS_ADDRESS"),
+        };
         if let Ok(host) = std::env::var("WAYLAND_DISPLAY") {
             cmd.env("CHATHUB_HOST_WAYLAND_DISPLAY", host);
             if let Some(dir) = wrapper_dir() {
@@ -665,6 +671,11 @@ fn wrapper_dir() -> Option<&'static std::path::Path> {
                 .find(|f| f.is_file())?;
             format!(
                 "#!/bin/sh\n# Written by Chathub: open links from its apps on the desktop.\n\
+                 if [ -n \"${{CHATHUB_HOST_DBUS_SESSION_BUS_ADDRESS+x}}\" ]; then\n\
+                 \x20 export DBUS_SESSION_BUS_ADDRESS=\"$CHATHUB_HOST_DBUS_SESSION_BUS_ADDRESS\"\n\
+                 else\n\
+                 \x20 unset DBUS_SESSION_BUS_ADDRESS\n\
+                 fi\n\
                  WAYLAND_DISPLAY=\"$CHATHUB_HOST_WAYLAND_DISPLAY\" exec '{}' \"$@\"\n",
                 real.display().to_string().replace('\'', r"'\''")
             )

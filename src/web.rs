@@ -8,7 +8,8 @@
 //! page is attached paused before its first script, gets Chathub's page scripts (`badge.js`, a
 //! Notification shim) and is resumed: the moment QtWebEngine's `DocumentCreation` injection ran.
 //! Console messages carry badge counts and notifications back; popups, links that leave the
-//! service, and downloads come from Target and Browser events.
+//! service, and downloads come from Target and Browser events. Chathub's light or dark reaches
+//! every page as an emulated `prefers-color-scheme`, set before its first script and on a change.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Write};
@@ -184,6 +185,9 @@ pub struct Config {
     pub downloads: String,
     pub socket: String,
     pub flags: Vec<String>,
+    /// Chathub's session bus (`busproxy.rs`), so the browser's own parts follow Chathub's light
+    /// or dark too; None keeps the desktop's (a snap may reach only the real bus).
+    pub bus: Option<String>,
 }
 
 #[derive(Default)]
@@ -196,6 +200,21 @@ struct Shared {
     pending: Vec<String>,
     zoom: HashMap<String, f64>,
     services: Vec<WebService>,
+    /// Chathub's light or dark, which every page gets as `prefers-color-scheme`.
+    dark: Option<bool>,
+}
+
+/// Every page sees `dark` as its `prefers-color-scheme`, whatever the desktop says. The page gets
+/// a `change` event, as when the system switches, so chats that follow the system switch at once.
+fn color_scheme(wire: &Wire, session: &str, dark: bool) {
+    wire.send(
+        Some(session),
+        "Emulation.setEmulatedMedia",
+        json!({ "features": [{
+            "name": "prefers-color-scheme",
+            "value": if dark { "dark" } else { "light" },
+        }] }),
+    );
 }
 
 impl Shared {
@@ -344,6 +363,9 @@ impl Browser {
             .env_remove("DISPLAY")
             .env("XDG_SESSION_TYPE", "wayland")
             .stdin(Stdio::null());
+        if let Some(bus) = &self.cfg.bus {
+            c.env("DBUS_SESSION_BUS_ADDRESS", bus);
+        }
         crate::supervisor::die_with_parent(&mut c);
         c
     }
@@ -462,6 +484,20 @@ impl Browser {
                     "Runtime.evaluate",
                     json!({ "expression": js, "userGesture": true }),
                 );
+            }
+        }
+    }
+
+    /// Light or dark for every page, open now or later.
+    pub fn set_dark(&mut self, dark: bool) {
+        let mut sh = self.shared.lock().unwrap();
+        if sh.dark == Some(dark) {
+            return;
+        }
+        sh.dark = Some(dark);
+        if let Some(w) = &self.wire {
+            for (_, sid, _) in sh.pages.values() {
+                color_scheme(w, sid, dark);
             }
         }
     }
@@ -751,6 +787,10 @@ fn read_loop(mut r: BufReader<PipeReader>, wire: Wire, shared: Arc<Mutex<Shared>
                     "Page.addScriptToEvaluateOnNewDocument",
                     json!({ "source": format!("{SHIM}\n{BADGE}") }),
                 );
+                // Before the page's first script, so it starts in the right scheme.
+                if let Some(dark) = sh.dark {
+                    color_scheme(&wire, &sid, dark);
+                }
                 if let Some(z) = sh.zoom.get(&service).copied().filter(|_| main) {
                     wire.send(
                         Some(&sid),
@@ -926,6 +966,7 @@ mod tests {
                 downloads: "/nonexistent".into(),
                 socket: "x".into(),
                 flags: vec![],
+                bus: None,
             },
             emit,
         );

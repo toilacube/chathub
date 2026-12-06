@@ -16,7 +16,9 @@ chathub (one process)
 │     ├── web::Browser ── one Chromium, driven over CDP on a pipe (src/web.rs)
 │     ├── clipboard ───── wl-paste / wl-copy on the desktop's display (src/clipboard.rs)
 │     └── text-input ──── v3 and v1 for the apps' text fields (src/textinput.rs)
-└── control thread ────── `chathub --start|--stop|--state` socket (src/control.rs)
+├── control thread ────── `chathub --start|--stop|--state` socket (src/control.rs)
+├── appearance thread ─── watches the desktop's color scheme on the session bus (src/appearance.rs)
+└── bus proxy ─────────── the apps' session bus, with Chathub's light or dark (src/busproxy.rs)
 
 clients of the compositor (socket chathub-rune-$USER)
 ├── Telegram Desktop, Slack, Zalo (Electron 22)
@@ -42,6 +44,9 @@ clients of the compositor (socket chathub-rune-$USER)
 | `src/control.rs` | The control socket and the `--start/--stop/--state` client |
 | `src/desktop.rs` | Notifications (`notify-send`) and links (`xdg-open`) |
 | `src/theme.rs` | The Omarchy accent color |
+| `src/appearance.rs` | The light or dark choice (System, Light, Dark) and the desktop's color scheme from the portal |
+| `src/busproxy.rs` | The apps' session bus: a proxy that answers and announces the portal's color scheme as Chathub chose it |
+| `src/dbus.rs` | Just enough D-Bus for the two above: the wire format, authentication, fd passing, a blocking client |
 | `src/i18n.rs` | The Vietnamese catalog (`i18n/vi.json`) |
 | `src/status.rs` | Status lines for the services (starting, crashed, missing) |
 | `src/ini.rs` | The settings file |
@@ -117,6 +122,44 @@ quit still stops it).
 Known issue: a link that opens in a new window (`target="_blank"`) maps a blank
 Chromium window for a moment before its address is known and Chathub closes it;
 a click in that moment can go to that window and be lost.
+
+## Light and dark
+
+Settings → Appearance is System, Light or Dark (`appearance=` in the
+settings file; `Ctrl+Shift+L` and the sidebar's button pick the opposite of
+the current look). System follows the desktop: `src/appearance.rs` reads
+xdg-desktop-portal's `org.freedesktop.appearance` `color-scheme` (Omarchy
+sets it with its theme) and watches `SettingChanged`. The look then reaches
+three places, each the way it listens:
+
+- **Chathub's own window**: its palette.
+- **Web pages**: CDP's `Emulation.setEmulatedMedia` with
+  `prefers-color-scheme`, sent to each page before its first script and to
+  every page on a change, so a page that follows the system (X, the test
+  page) switches at once.
+- **Telegram, Slack, Zalo and Chromium**: each reads the portal on its
+  session bus. Chathub starts them with `DBUS_SESSION_BUS_ADDRESS` pointing
+  at `$XDG_RUNTIME_DIR/chathub-rune-$USER.bus` (mode 0600, peer uid
+  checked), where `src/busproxy.rs` gives every connection a connection of its
+  own to the real bus and copies messages both ways untouched (file
+  descriptors too), so names, notifications and portals keep working. Only
+  the color scheme differs when Chathub's choice is Light or Dark: the proxy
+  puts it into the portal's answers to `Read`, `ReadOne` (even when the portal
+  is not running) and `ReadAll`, drops the portal's own `SettingChanged` for
+  it, and on a change sends the apps a `SettingChanged` from the portal's
+  unique name (GDBus and QtDBus check the sender). GNOME's key
+  (`org.gnome.desktop.interface color-scheme`) gets the same treatment. Every
+  call still goes to the bus and only the thread reading the bus writes
+  answers to the app, so they keep the bus's order (none overtakes the reply
+  to the app's `Hello`, which sd-bus requires); announcements come from one
+  thread, in the order of the choices. An app that stops reading for 10 s is
+  cut off. What an app opens through Chathub's `xdg-open` gets the desktop's
+  bus back, so it does not lose its bus when Chathub quits.
+
+An app follows only while its own theme is set to follow the system (Zalo's
+"system" theme, Telegram's "match the system theme"). A snap cannot reach the
+proxy's socket, so a snap app (and a snap Chromium) keeps the real bus and the
+desktop's scheme; the web pages still follow Chathub through CDP.
 
 ## Input method
 

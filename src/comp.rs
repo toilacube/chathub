@@ -123,6 +123,8 @@ pub enum Input {
     Restart(String),
     Web(web::Request),
     Zoom(String, f64),
+    /// Chathub is dark (or light): the web pages follow.
+    Dark(bool),
     Ime(ImeText),
     Quit,
 }
@@ -673,6 +675,7 @@ impl Hub {
             }
             Input::Web(r) => self.browser.request(r),
             Input::Zoom(id, z) => self.browser.set_zoom(&id, z),
+            Input::Dark(dark) => self.browser.set_dark(dark),
             Input::Ime(ImeText::Preedit(text, cursor)) => self.text_inputs.preedit(&text, cursor),
             Input::Ime(ImeText::Commit(text)) => self.text_inputs.commit(&text),
             Input::Quit => {

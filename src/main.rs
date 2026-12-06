@@ -6,10 +6,13 @@
 //! (`comp`) owns the clients and the processes and sends back `Scene`s. Browser events, tray
 //! clicks, notification clicks and the hibernation timer reach the UI through `AppHandle::update`.
 
+mod appearance;
 mod apps;
+mod busproxy;
 mod clipboard;
 mod comp;
 mod control;
+mod dbus;
 mod desktop;
 mod i18n;
 mod ini;
@@ -96,6 +99,13 @@ pub struct Hub {
     pub icons: HashMap<String, rune::Image>,
     /// zalo-cli, its skills and its MCP server, for the settings.
     pub zalo: zalotools::ZaloTools,
+    /// The desktop's light or dark (`appearance::DARK`, `LIGHT`, ...), and its watcher until
+    /// `setup` starts it.
+    desktop_scheme: u32,
+    desktop: Option<appearance::Desktop>,
+    /// The session bus the apps use; None without a session bus.
+    bus: Option<Arc<busproxy::Proxy>>,
+    sent_appearance: Option<(bool, appearance::Choice)>,
 }
 
 impl Hub {
@@ -238,9 +248,47 @@ impl Hub {
         self.sync();
     }
 
+    /// Whether Chathub is dark now: the user's choice, or the desktop's.
+    pub fn dark(&self) -> bool {
+        appearance::is_dark(self.model.appearance().scheme(self.desktop_scheme))
+    }
+
+    /// Light or dark to the web pages and the apps, after the choice or the desktop changed.
+    fn apply_appearance(&mut self) {
+        let now = (self.dark(), self.model.appearance());
+        if self.sent_appearance == Some(now) {
+            return;
+        }
+        if self.sent_appearance.map(|(d, _)| d) != Some(now.0) {
+            self.send(Input::Dark(now.0));
+        }
+        self.sent_appearance = Some(now);
+        let look = if now.0 { "dark" } else { "light" };
+        eprintln!("[chathub] appearance {look} ({})", now.1.key());
+        if let Some(bus) = &self.bus {
+            bus.set_forced(now.1.forced());
+        }
+    }
+
+    pub fn set_appearance(&mut self, c: appearance::Choice) {
+        self.model.set_appearance(c);
+        self.apply_appearance();
+    }
+
+    /// The sidebar's button and Ctrl+Shift+L: the other one of light and dark, kept whatever the
+    /// desktop does (Settings goes back to following it).
     pub fn toggle_light(&mut self) {
-        let on = !self.model.light_mode();
-        self.model.set_light_mode(on);
+        let c = if self.dark() {
+            appearance::Choice::Light
+        } else {
+            appearance::Choice::Dark
+        };
+        self.set_appearance(c);
+    }
+
+    fn desktop_changed(&mut self, scheme: u32) {
+        self.desktop_scheme = scheme;
+        self.apply_appearance();
     }
 
     pub fn toggle_settings(&mut self) {
@@ -853,6 +901,20 @@ fn setup(s: &mut Hub, waker: Waker) {
         .spawn(move || comp::run(wiring))
         .expect("compositor thread");
     s.compositor_running = true;
+    s.apply_appearance();
+    if let Some(desktop) = s.desktop.take() {
+        let (handle, bus) = (handle.clone(), s.bus.clone());
+        let _ = std::thread::Builder::new()
+            .name("appearance".into())
+            .spawn(move || {
+                desktop.watch(|scheme, portal| {
+                    if let Some(bus) = &bus {
+                        bus.set_desktop(scheme, portal);
+                    }
+                    handle.update(move |s: &mut Hub, _| s.desktop_changed(scheme));
+                })
+            });
+    }
     // Saved zoom levels reach the pages as they load.
     for row in 0..s.model.len() {
         let svc = s.model.service(row);
@@ -1009,7 +1071,35 @@ fn main() {
     });
     let _ = std::fs::create_dir_all(&web_dir);
     let downloads = env_path("CHATHUB_DOWNLOADS", || home().join("Downloads"));
+    // The desktop's light or dark, asked before the first frame; the apps' session bus, through
+    // which they get Chathub's choice instead when it differs (busproxy.rs).
+    let session = dbus::session_address();
+    let desktop = session.as_deref().and_then(|a| {
+        appearance::Desktop::open(a, Duration::from_millis(500))
+            .map_err(|e| eprintln!("[chathub] no desktop color scheme: {e}"))
+            .ok()
+    });
+    let desktop_scheme = desktop.as_ref().map_or(appearance::DARK, |d| d.scheme);
+    let bus = session.and_then(|upstream| {
+        let path = control::path(&socket).with_extension("bus");
+        busproxy::Proxy::start(&path, upstream)
+            .map_err(|e| eprintln!("[chathub] no session bus for the apps: {e}"))
+            .ok()
+            .map(Arc::new)
+    });
+    if let Some(bus) = &bus {
+        if let Some(d) = &desktop {
+            bus.set_desktop(d.scheme, d.portal.clone());
+        }
+        bus.set_forced(model.appearance().forced());
+    }
+    // A snap may connect only to the real bus.
+    let web_bus = bus
+        .as_ref()
+        .filter(|_| web::snap_name(&program).is_none())
+        .map(|b| b.address());
     let web = web::Config {
+        bus: web_bus,
         program,
         user_data_dir: web_dir.to_string_lossy().into_owned(),
         downloads: downloads.to_string_lossy().into_owned(),
@@ -1052,9 +1142,16 @@ fn main() {
     }
     let handle = app.handle();
     let zalo = zalotools::ZaloTools::new(env.clone());
+    let mut apps = apps::apps(&env);
+    if let Some(bus) = &bus {
+        for app in apps.iter_mut().filter(|a| !a.snap) {
+            app.env
+                .push(("DBUS_SESSION_BUS_ADDRESS".into(), bus.address()));
+        }
+    }
     let start = Start {
         rx,
-        apps: apps::apps(&env),
+        apps,
         socket,
         web,
     };
@@ -1083,6 +1180,10 @@ fn main() {
         images: None,
         icons: HashMap::new(),
         zalo,
+        desktop_scheme,
+        desktop,
+        bus,
+        sent_appearance: None,
     })
     .run();
 }

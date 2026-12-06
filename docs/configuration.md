@@ -18,7 +18,7 @@ from the legacy Qt app's.
 | `CHATHUB_APP_<ID>` | the installed app | `"program args"` for `TELEGRAM`, `SLACK` or `ZALO` |
 | `CHATHUB_PROFILE_DIR` | none | a separate profile per desktop app |
 | `CHATHUB_LANGUAGE` | the Omarchy language | `en` or `vi` |
-| `CHATHUB_WAYLAND_SOCKET` | `chathub-rune-$USER` | the compositor's socket; the control socket is `$XDG_RUNTIME_DIR/<it>.control`; snaps get `wayland-0-<it>` |
+| `CHATHUB_WAYLAND_SOCKET` | `chathub-rune-$USER` | the compositor's socket; the control socket is `$XDG_RUNTIME_DIR/<it>.control`, the apps' session bus `$XDG_RUNTIME_DIR/<it>.bus`; snaps get `wayland-0-<it>` |
 | `CHATHUB_INSTANCE_ID` | `dev.chathub.Rune` | single-instance id |
 | `CHATHUB_RENDER_NODE` | `/dev/dri/renderD128` | GPU offered to the apps for dmabuf |
 | `CHATHUB_CLIPBOARD=off` | on | no clipboard bridge with the desktop |
