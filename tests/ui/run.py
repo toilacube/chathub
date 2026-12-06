@@ -408,6 +408,11 @@ def run(name: str, lang: str, keep: bool) -> bool:
                 ok = fail(f"settings lack {key!r}:\n{settings}")
             else:
                 print(f"ok: settings saved {key}")
+        # The click on Telegram's Notifications switch in Settings.
+        if "[telegram]\nnotifications=false" not in settings:
+            ok = fail(f"the Settings switch did not turn Telegram's notifications off:\n{settings}")
+        else:
+            print("ok: a switch in Settings saved telegram notifications=false")
     if name == "sleep":
         expect("[chathub] whatsapp asleep", "WhatsApp fell asleep")
         expect("[chathub] x asleep", "X fell asleep")
