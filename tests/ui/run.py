@@ -380,7 +380,8 @@ def agents_checks(got: dict, log: str, settings: str, clip: Path, expect) -> boo
             ok = fail(bad)
 
     rc, _, err = got.get("before", (None, "", ""))
-    check(rc == 1 and "not allowed" in err, "--cdp-url refuses while access is off",
+    told = "not allowed" in err or "Chưa cho AI agent" in err  # --lang vi
+    check(rc == 1 and told, "--cdp-url refuses while access is off, and says why",
           f"--cdp-url before access was on: {got.get('before')}")
     rc, url, _ = got.get("on", (None, "", ""))
     check(rc == 0 and url.startswith("ws://127.0.0.1:") and "/devtools/browser/" in url,
