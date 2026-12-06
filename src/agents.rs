@@ -291,6 +291,7 @@ impl Bridge {
             return false;
         };
         let p = &msg["params"];
+        let mut detached = None;
         match msg["method"].as_str() {
             Some("Target.attachedToTarget") => {
                 if let Some(child) = p["sessionId"].as_str() {
@@ -302,6 +303,7 @@ impl Bridge {
             Some("Target.detachedFromTarget") => {
                 if let Some(child) = p["sessionId"].as_str() {
                     c.sessions.remove(child);
+                    detached = Some(child.to_string());
                 }
             }
             _ => {}
@@ -313,6 +315,9 @@ impl Bridge {
             o.remove("sessionId");
         }
         inner.deliver(client, out);
+        if let Some(child) = detached {
+            inner.session_closed(client, &child);
+        }
         true
     }
 
@@ -579,6 +584,34 @@ impl Inner {
         b.pipe
             .send(bytes)
             .map_err(|_| "the web services are not running".to_string())
+    }
+
+    /// An agent's session closed (its page slept or was turned off, say): Chromium answers no
+    /// command still waiting in it, so each gets an error and stops counting as in flight.
+    fn session_closed(&mut self, client: u64, session: &str) {
+        let waiting: Vec<u64> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| {
+                matches!(p, Pending::Reply { client: c, session: Some(s), .. } if *c == client && s == session)
+            })
+            .map(|(&our, _)| our)
+            .collect();
+        for our in waiting {
+            let Some(Pending::Reply { id, .. }) = self.pending.remove(&our) else {
+                continue;
+            };
+            if let Some(c) = self.clients.get_mut(&client) {
+                c.in_flight = c.in_flight.saturating_sub(1);
+            }
+            let mut reply = error(
+                id,
+                -32001,
+                "Chathub: the session closed before the browser answered",
+            );
+            reply["sessionId"] = json!(session);
+            self.deliver(client, reply);
+        }
     }
 
     /// Queues a message for an agent; one that stopped reading is let go.
@@ -1059,7 +1092,9 @@ mod tests {
         wrap.extend_from_slice(&u64::MAX.to_be_bytes());
         let mut r = &wrap[..];
         let mut part = None;
-        assert!(read_message(&mut r, &mut part).is_err());
+        // Refused for its size, before reading on (a wrapped sum would read on and hit the end).
+        let e = read_message(&mut r, &mut part).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
     }
 
     #[test]
@@ -1351,7 +1386,44 @@ mod tests {
         assert!(bridge.route(&json!({ "id": last["id"], "sessionId": "ROOT", "result": {} })));
         assert_eq!(a.recv().unwrap()["id"], 100 + MAX_IN_FLIGHT as u64 - 4);
         a.send(json!({ "id": 9999, "method": "Target.getTargets" }));
-        assert_eq!(sent(&rx)["method"], "Target.getTargets");
+        let m = sent(&rx);
+        assert_eq!(m["method"], "Target.getTargets");
+        assert!(bridge.route(&json!({ "id": m["id"], "sessionId": "ROOT", "result": {} })));
+        assert_eq!(a.recv().unwrap()["id"], 9999);
+
+        // A session that closes with a command still waiting in it (Chromium answers none):
+        // the agent gets an error for it, and it no longer counts as in flight.
+        assert!(bridge.route(&json!({ "method": "Target.attachedToTarget", "sessionId": "S1",
+            "params": { "sessionId": "S3", "targetInfo": { "targetId": "FRAME3", "type": "iframe" } } })));
+        assert_eq!(a.recv().unwrap()["params"]["sessionId"], "S3");
+        a.send(json!({ "id": 9998, "sessionId": "S3", "method": "Page.captureScreenshot" }));
+        let waiting = sent(&rx);
+        let before = bridge
+            .inner
+            .lock()
+            .unwrap()
+            .clients
+            .values()
+            .next()
+            .unwrap()
+            .in_flight;
+        assert!(bridge.route(
+            &json!({ "method": "Target.detachedFromTarget", "sessionId": "S1",
+            "params": { "sessionId": "S3" } })
+        ));
+        assert_eq!(a.recv().unwrap()["method"], "Target.detachedFromTarget");
+        let r = a.recv().unwrap();
+        assert_eq!((&r["id"], &r["sessionId"]), (&json!(9998), &json!("S3")));
+        assert!(
+            r["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("session closed")
+        );
+        let inner = bridge.inner.lock().unwrap();
+        assert_eq!(inner.clients.values().next().unwrap().in_flight, before - 1);
+        assert!(!inner.pending.contains_key(&waiting["id"].as_u64().unwrap()));
+        drop(inner);
 
         // Gone: its sessions are detached, frame and page in their parents, the root last.
         drop(a);
