@@ -250,6 +250,11 @@ pub struct Hub {
     clipboard: Option<crate::clipboard::Bridge>,
     /// The type an app's new copy goes to the desktop as, read on the next tick.
     app_copy: Option<String>,
+    /// The client that had the keyboard when it copied: while it is connected, it serves its
+    /// copy itself (a closed menu or dialog of a running app changes nothing).
+    copied_in: Option<ClientId>,
+    /// The desktop's types for that copy, once it came back from the desktop.
+    copy_on_desktop: Vec<String>,
     text_inputs: crate::textinput::TextInputs,
 }
 
@@ -406,6 +411,8 @@ pub fn run(w: Wiring) {
         quitting: None,
         clipboard: crate::clipboard::Bridge::new(clip_tx),
         app_copy: None,
+        copied_in: None,
+        copy_on_desktop: Vec::new(),
         text_inputs: Default::default(),
     };
     event_loop
@@ -917,15 +924,19 @@ impl Hub {
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
-        let window = self
+        // A field in a popup (not a window in the space) still takes the text; the candidate
+        // window then sits at the content area's corner.
+        let origin = self
             .space
             .elements()
-            .find(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root))?;
-        let origin = self.space.element_location(window)? - window.geometry().loc;
+            .find(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root))
+            .and_then(|w| Some(self.space.element_location(w)? - w.geometry().loc))
+            .unwrap_or_default();
         let (x, y, w, h) = field.rect.unwrap_or((0, 0, 1, 20));
-        let (x, y) = (origin.x + x, origin.y + y);
-        let on_screen = x >= 0 && y >= 0 && x < self.size.0 && y < self.size.1;
-        on_screen.then_some((x as f32, y as f32, w.max(1) as f32, h.max(1) as f32))
+        // Scrolled out of sight, the caret is kept on screen: the field is still on.
+        let x = (origin.x + x).clamp(0, (self.size.0 - 1).max(0));
+        let y = (origin.y + y).clamp(0, (self.size.1 - 1).max(0));
+        Some((x as f32, y as f32, w.max(1) as f32, h.max(1) as f32))
     }
 
     pub(crate) fn text_inputs(&mut self) -> &mut crate::textinput::TextInputs {
@@ -1019,6 +1030,7 @@ impl Hub {
             if let Some(c) = self.clipboard.as_mut() {
                 c.tick();
             }
+            self.orphaned_copy();
             self.dirty = true;
         }
         if let Some(since) = self.quitting {
@@ -1455,8 +1467,14 @@ impl Hub {
             crate::clipboard::Event::WatchEnded => bridge.watch_ended(),
             crate::clipboard::Event::Desktop(types) => {
                 if bridge.is_echo() {
+                    // The app's own copy: it serves it while it runs (`orphaned_copy` after).
+                    self.copy_on_desktop = types;
+                    // The app may be gone already (the echo comes after the read and wl-copy).
+                    self.orphaned_copy();
                     return;
                 }
+                self.copied_in = None;
+                self.copy_on_desktop.clear();
                 if !types.is_empty() {
                     eprintln!("[clipboard] desktop copy: {}", types.join(", "));
                     set_data_device_selection(&self.dh, &self.seat, types, ());
@@ -1466,6 +1484,23 @@ impl Hub {
                 }
             }
         }
+    }
+
+    /// The app that copied has quit, restarted or fallen asleep: its copy went with it, but the
+    /// desktop still holds it, so the desktop's copy takes its place for the other apps.
+    /// (Smithay drops a dead source without telling, and the desktop has nothing new to say.)
+    fn orphaned_copy(&mut self) {
+        let Some(client) = self.copied_in.clone() else {
+            return;
+        };
+        // Gone before its copy came back from the desktop: wait for that echo.
+        if self.dh.backend_handle().get_client_data(client).is_ok() || self.copy_on_desktop.is_empty() {
+            return;
+        }
+        self.copied_in = None;
+        let types = std::mem::take(&mut self.copy_on_desktop);
+        eprintln!("[clipboard] the app that copied is gone: the desktop's copy stands in");
+        set_data_device_selection(&self.dh, &self.seat, types, ());
     }
 }
 
@@ -1479,6 +1514,12 @@ impl SelectionHandler for Hub {
             return;
         }
         self.app_copy = source.and_then(|s| crate::clipboard::pick(&s.mime_types()));
+        // Only the client with the keyboard can set the selection.
+        self.copied_in = self.app_copy.as_ref().and_then(|_| {
+            let focus = self.seat.get_keyboard()?.current_focus()?;
+            Some(self.dh.get_client(focus.id()).ok()?.id())
+        });
+        self.copy_on_desktop.clear();
     }
 
     /// An app pastes the desktop's copy.

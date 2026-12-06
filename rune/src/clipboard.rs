@@ -145,13 +145,17 @@ impl Bridge {
     /// An app copied: its data (read from `pipe`, which the app writes and closes) goes to the
     /// desktop with `wl-copy --type`.
     pub fn copy_from(&mut self, mime: String, pipe: std::io::PipeReader) {
-        *self.pushed_at.lock().unwrap() = Some(Instant::now());
         let (copy, pushed_at) = (self.copy.clone(), self.pushed_at.clone());
         let _ = std::thread::Builder::new()
             .name("clipboard-copy".into())
             .spawn(move || {
                 let mut data = Vec::new();
-                if pipe.take(MAX_COPY).read_to_end(&mut data).is_err() || data.is_empty() {
+                if pipe.take(MAX_COPY + 1).read_to_end(&mut data).is_err() || data.is_empty() {
+                    return;
+                }
+                // Cut short, an image would arrive broken: the desktop keeps what it had.
+                if data.len() as u64 > MAX_COPY {
+                    eprintln!("[clipboard] app copy over {} MiB: not sent to the desktop", MAX_COPY >> 20);
                     return;
                 }
                 let mut cmd = Self::command(&copy, &["--type", &mime]);

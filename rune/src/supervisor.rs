@@ -573,29 +573,36 @@ fn tail(mut pipe: Box<dyn Read + Send>, out: Arc<Mutex<Vec<u8>>>) {
     }
 }
 
-/// The child gets SIGTERM if Chathub dies without stopping it (a crash, SIGKILL, the end of a
-/// headless run): no app or browser is left behind on a display that is gone.
 /// A directory with an `xdg-open` for the apps: the apps see Chathub's display, but the links
 /// they open belong in the desktop's browser, so it runs the real one on the desktop's display.
+/// With `CHATHUB_DESKTOP=log` (tests) it only prints the link: a test never opens a browser.
 fn wrapper_dir() -> Option<&'static std::path::Path> {
     static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         use std::os::unix::fs::PermissionsExt;
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from)?;
-        let dir = runtime.join("chathub-rune").join("bin");
-        // Never a wrapper itself (Chathub started from one of its own apps, or from the Qt one's).
-        let real = std::env::var_os("PATH")
-            .into_iter()
-            .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-            .filter(|d| *d != dir && !d.starts_with(runtime.join("chathub")))
-            .map(|d| d.join("xdg-open"))
-            .find(|f| f.is_file())?;
+        let log = std::env::var("CHATHUB_DESKTOP").is_ok_and(|v| v == "log");
+        // Its own directory: a test run never rewrites the wrapper a real Chathub's apps use.
+        let dir = runtime.join("chathub-rune").join(if log { "bin-log" } else { "bin" });
+        let script = if log {
+            "#!/bin/sh\n# Written by Chathub (CHATHUB_DESKTOP=log): links are only printed.\n\
+             echo \"[desktop] app opens $*\" >&2\n"
+                .to_string()
+        } else {
+            // Never a wrapper itself (Chathub started from one of its own apps, or the Qt one's).
+            let real = std::env::var_os("PATH")
+                .into_iter()
+                .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+                .filter(|d| !d.starts_with(runtime.join("chathub-rune")) && !d.starts_with(runtime.join("chathub")))
+                .map(|d| d.join("xdg-open"))
+                .find(|f| f.is_file())?;
+            format!(
+                "#!/bin/sh\n# Written by Chathub: open links from its apps on the desktop.\n\
+                 WAYLAND_DISPLAY=\"$CHATHUB_HOST_WAYLAND_DISPLAY\" exec '{}' \"$@\"\n",
+                real.display().to_string().replace('\'', r"'\''")
+            )
+        };
         std::fs::create_dir_all(&dir).ok()?;
-        let script = format!(
-            "#!/bin/sh\n# Written by Chathub: open links from its apps on the desktop.\n\
-             WAYLAND_DISPLAY=\"$CHATHUB_HOST_WAYLAND_DISPLAY\" exec '{}' \"$@\"\n",
-            real.display().to_string().replace('\'', r"'\''")
-        );
         let tmp = dir.join(format!("xdg-open.{}", std::process::id()));
         std::fs::write(&tmp, script).ok()?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).ok()?;
@@ -605,6 +612,8 @@ fn wrapper_dir() -> Option<&'static std::path::Path> {
     .as_deref()
 }
 
+/// The child gets SIGTERM if Chathub dies without stopping it (a crash, SIGKILL, the end of a
+/// headless run): no app or browser is left behind on a display that is gone.
 pub fn die_with_parent(cmd: &mut Command) {
     use std::os::unix::process::CommandExt;
     // SAFETY: prctl is async-signal-safe and touches only the child between fork and exec.

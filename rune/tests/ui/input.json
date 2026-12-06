@@ -26,6 +26,19 @@
   {"t": 27.5, "type": "ime", "commit": "Chào bạn "},
   {"t": 28.0, "type": "key", "name": "v", "ctrl": true},
   {"t": 29.0, "type": "mark", "name": "05-typed-in-web"},
-  {"t": 29.5, "type": "key", "name": "q", "ctrl": true},
-  {"t": 33.0, "type": "mark", "name": "99-end"}
+  {"t": 29.5, "type": "click", "x": 32, "y": 34},
+  {"t": 30.5, "type": "click", "x": 600, "y": 400},
+  {"t": 31.0, "type": "type", "text": "printf '\\e]52;c;%s\\a' \"$(printf 'Copy r\\341\\273\\223i t\\341\\272\\257t app' | base64 -w0)\"", "every": 0.02},
+  {"t": 33.5, "type": "key", "name": "Enter"},
+  {"t": 41.0, "type": "click", "x": 600, "y": 400},
+  {"t": 41.5, "type": "type", "text": "cat > \"$CLIP_DIR/orphan\"", "every": 0.02},
+  {"t": 42.5, "type": "key", "name": "Enter"},
+  {"t": 43.0, "type": "key", "name": "v", "ctrl": true, "shift": true},
+  {"t": 44.0, "type": "key", "name": "d", "ctrl": true},
+  {"t": 44.3, "type": "key", "name": "d", "ctrl": true},
+  {"t": 44.8, "type": "type", "text": "cat \"$CLIP_DIR/orphan\"; echo", "every": 0.02},
+  {"t": 45.8, "type": "key", "name": "Enter"},
+  {"t": 46.5, "type": "mark", "name": "06-pasted-after-the-app-restarted"},
+  {"t": 47.0, "type": "key", "name": "q", "ctrl": true},
+  {"t": 50.5, "type": "mark", "name": "99-end"}
 ]

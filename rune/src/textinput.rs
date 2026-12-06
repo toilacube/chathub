@@ -126,7 +126,8 @@ impl TextInputs {
             let Some(on) = alive(&d.surface) else {
                 continue;
             };
-            let should = client.is_some() && client_of(&on) == client;
+            // The window it was activated on: another window of the same app has its own field.
+            let should = surface == Some(&on);
             if should != d.entered {
                 d.entered = should;
                 d.preedit = false;
@@ -165,6 +166,9 @@ impl TextInputs {
         let (a, b) = cursor.unwrap_or((text.len(), text.len()));
         self.send(|ti| match ti {
             Ti::V3(ti, d) => {
+                if text.is_empty() && !d.preedit {
+                    return;
+                }
                 if !text.is_empty() {
                     ti.preedit_string(Some(text.to_string()), a as i32, b as i32);
                 }
@@ -345,8 +349,7 @@ impl Dispatch<ZwpTextInputV1, Mutex<V1>> for Hub {
                 if d.entered && alive(&d.surface).is_some_and(|old| old != surface) {
                     ti.leave();
                 }
-                let focused = hub.text_inputs().focus.as_ref().and_then(client_of);
-                d.entered = focused.is_some() && client_of(&surface) == focused;
+                d.entered = hub.text_inputs().focus.as_ref() == Some(&surface);
                 d.surface = Some(surface.downgrade());
                 d.preedit = false;
                 // Newest activation first among the app's text inputs (`field` looks from the end).

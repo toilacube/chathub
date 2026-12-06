@@ -175,6 +175,12 @@ def run(name: str, lang: str, keep: bool) -> bool:
         # Someone copies on the desktop while Chathub runs.
         time.sleep(max(0.0, start + 11.0 - time.time()))
         subprocess.run(fake_wl.split() + ["set", "text/plain;charset=utf-8", "Dán từ desktop 🌸"], check=True)
+        # The app that copied restarts: its copy must still paste, from the desktop.
+        for at, cmd in [(35.5, "--stop"), (37.5, "--start")]:
+            time.sleep(max(0.0, start + at - time.time()))
+            r = subprocess.run([str(BIN), cmd, "zalo"], env=env, capture_output=True, timeout=30)
+            commands.append((cmd, r.returncode, r.stdout.decode().strip(), r.stderr.decode().strip()))
+            print(f"[ui] chathub-rune {cmd} zalo -> {r.returncode} {r.stdout.decode().strip()!r}")
     try:
         proc.wait(timeout=240)
     except subprocess.TimeoutExpired:
@@ -238,13 +244,20 @@ def run(name: str, lang: str, keep: bool) -> bool:
         expect("[clipboard] desktop copy: text/plain;charset=utf-8", "the desktop's copy offered to the apps")
         expect("[clipboard] app copy: text/plain;charset=utf-8", "the app's copy taken for the desktop")
         copies = (clip / "copies").read_text() if (clip / "copies").exists() else ""
-        want = "text/plain;charset=utf-8 " + "Tôi copy từ app".encode().hex()
-        if want not in copies.splitlines():
-            ok = fail(f"the desktop did not get the app's copy: {copies!r}")
+        want = ["text/plain;charset=utf-8 " + t.encode().hex() for t in ["Tôi copy từ app", "Copy rồi tắt app"]]
+        if copies.splitlines() != want:
+            # Each copy exactly once: no echo loop with the desktop.
+            ok = fail(f"the desktop did not get the app's copies once each: {copies!r}")
         else:
-            print("ok: copy in the app -> desktop clipboard (Vietnamese intact)")
-        if len(copies.splitlines()) != 1:
-            ok = fail(f"the app's copy went to the desktop more than once: {copies!r}")
+            print("ok: copy in the app -> desktop clipboard, once each (Vietnamese intact)")
+        orphan = (clip / "orphan").read_text() if (clip / "orphan").exists() else None
+        if orphan != "Copy rồi tắt app":
+            ok = fail(f"pasted after the app that copied restarted: {orphan!r}")
+        else:
+            print("ok: the app that copied restarted -> its copy still pastes (from the desktop)")
+        expect("[clipboard] the app that copied is gone", "the desktop's copy stood in for the gone app's")
+        if [c[1] for c in commands] != [0, 0]:
+            ok = fail(f"control commands: {commands}")
         pasted = (clip / "pasted").read_text() if (clip / "pasted").exists() else None
         if pasted != "Dán từ desktop 🌸":
             ok = fail(f"pasted into the app: {pasted!r}")
