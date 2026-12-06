@@ -44,6 +44,10 @@ const QUEUE: usize = 4096;
 const MAX_MESSAGE: usize = 64 << 20;
 /// How long the browser has to give a new agent its session.
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Commands of one agent sent to the browser and not answered yet.
+const MAX_IN_FLIGHT: usize = 1024;
+/// A write to an agent that takes longer (it stopped reading) closes the connection.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The service a page (DevTools target id) belongs to, if it is one of Chathub's.
 pub type Lookup = Arc<dyn Fn(&str) -> Option<WebService> + Send + Sync>;
@@ -85,6 +89,8 @@ struct Client {
     root: Option<String>,
     /// The agent's sessions on pages, frames and workers: session → (target, parent session).
     sessions: HashMap<String, (String, String)>,
+    /// Its commands sent to the browser and not answered yet.
+    in_flight: usize,
 }
 
 enum Pending {
@@ -115,16 +121,19 @@ impl Bridge {
     pub fn set_enabled(&self, on: bool) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
         if !on {
-            if let Some(l) = inner.listening.take() {
+            let gone = inner.listening.take();
+            for id in inner.clients.keys().copied().collect::<Vec<_>>() {
+                inner.drop_client(id);
+            }
+            // A connection still on its way in sees `listening` gone and is turned away.
+            drop(inner);
+            if let Some(l) = gone {
                 l.stop.store(true, Ordering::SeqCst);
                 // accept() is blocking: a connection of our own wakes it to see the flag.
                 let _ = TcpStream::connect_timeout(
                     &(Ipv4Addr::LOCALHOST, l.port).into(),
                     Duration::from_millis(200),
                 );
-            }
-            for id in inner.clients.keys().copied().collect::<Vec<_>>() {
-                inner.drop_client(id);
             }
             return Ok(());
         }
@@ -243,6 +252,9 @@ impl Bridge {
                     session,
                     attaches,
                 }) => {
+                    if let Some(c) = inner.clients.get_mut(&client) {
+                        c.in_flight = c.in_flight.saturating_sub(1);
+                    }
                     let mut out = json!({ "id": id });
                     for k in ["result", "error"] {
                         if let Some(v) = msg.get(k) {
@@ -346,10 +358,17 @@ impl Bridge {
             return;
         }
         let _ = reader.get_ref().set_read_timeout(None);
+        let _ = w.set_write_timeout(Some(WRITE_TIMEOUT));
         let (out, rx) = std::sync::mpsc::sync_channel::<Frame>(QUEUE);
         let Ok(shutdown) = w.try_clone() else { return };
         let id = {
             let mut inner = self.inner.lock().unwrap();
+            // Access was turned off (or off and on again, with a new secret) while this one
+            // was on its way in.
+            if inner.listening.as_ref().is_none_or(|l| l.token != token) {
+                let _ = shutdown.shutdown(Shutdown::Both);
+                return;
+            }
             inner.next_client += 1;
             let id = inner.next_client;
             inner.clients.insert(
@@ -359,10 +378,13 @@ impl Bridge {
                     stream: shutdown,
                     root: None,
                     sessions: HashMap::new(),
+                    in_flight: 0,
                 },
             );
             id
         };
+        // However this connection ends, even by a panic, the agent is let go.
+        let _leave = Leave { bridge: self, id };
         let writer = std::thread::Builder::new()
             .name("agent-write".into())
             .spawn(move || {
@@ -384,7 +406,6 @@ impl Bridge {
         };
         if let Err(e) = attached {
             eprintln!("[agents] agent {id} turned away: {e}");
-            self.inner.lock().unwrap().drop_client(id);
             return;
         }
         eprintln!("[agents] agent {id} connected");
@@ -403,7 +424,6 @@ impl Bridge {
             }
         }
         eprintln!("[agents] agent {id} left");
-        self.inner.lock().unwrap().drop_client(id);
     }
 
     /// Gives the agent its browser session; its commands wait in the socket until then.
@@ -471,11 +491,17 @@ impl Bridge {
             let lookup = inner.browser.as_ref().map(|b| b.lookup.clone());
             (session, target, lookup)
         };
-        // The service's page stays on the service's site, as its links do.
+        // The service's page stays on the service's site, as its links do. Not a blank, data or
+        // blob page either, which its links may open: Chathub would take it for the service.
         if method == "Page.navigate" {
             let url = params["url"].as_str().unwrap_or_default();
+            let scheme = url
+                .split_once(':')
+                .map_or("", |(s, _)| s)
+                .to_ascii_lowercase();
+            let web = matches!(scheme.as_str(), "https" | "http" | "file");
             let svc = target.as_deref().zip(lookup).and_then(|(t, f)| f(t));
-            if let Some(svc) = svc.filter(|s| !s.keeps_inside(url)) {
+            if let Some(svc) = svc.filter(|s| !web || !s.keeps_inside(url)) {
                 return Some(error(
                     id,
                     -32000,
@@ -487,7 +513,18 @@ impl Bridge {
             }
         }
         let mut inner = self.inner.lock().unwrap();
-        let root = inner.clients.get(&client)?.root.clone()?;
+        let c = inner.clients.get_mut(&client)?;
+        let root = c.root.clone()?;
+        // Chromium reads the pipe at its own pace: an agent that keeps sending without waiting
+        // for replies is held to a number of commands in flight.
+        if c.in_flight >= MAX_IN_FLIGHT {
+            return Some(error(
+                id,
+                -32000,
+                &format!("Chathub: {MAX_IN_FLIGHT} commands are waiting for the browser already"),
+            ));
+        }
+        c.in_flight += 1;
         let our = inner.take_id();
         inner.pending.insert(
             our,
@@ -503,9 +540,25 @@ impl Bridge {
         msg["sessionId"] = json!(session);
         if let Err(e) = inner.send(msg) {
             inner.pending.remove(&our);
+            if let Some(c) = inner.clients.get_mut(&client) {
+                c.in_flight -= 1;
+            }
             return Some(error(id, -32000, &format!("Chathub: {e}")));
         }
         None
+    }
+}
+
+/// Lets an agent go when its connection's thread ends, however it ends.
+struct Leave<'a> {
+    bridge: &'a Bridge,
+    id: u64,
+}
+
+impl Drop for Leave<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.drop_client(self.id);
     }
 }
 
@@ -568,7 +621,9 @@ impl Inner {
         if let Some(root) = &c.root {
             detach(None, root);
         }
-        // The writer closes the socket after the close frame; a stuck one is closed here.
+        // The reading thread stops now. The writer closes the socket after the close frame; one
+        // whose queue is full is closed here, one stuck in a write fails at WRITE_TIMEOUT.
+        let _ = c.stream.shutdown(Shutdown::Read);
         if c.out.try_send(Frame::Close).is_err() {
             let _ = c.stream.shutdown(Shutdown::Both);
         }
@@ -791,7 +846,8 @@ fn read_message(r: &mut impl Read, message: &mut Option<Vec<u8>>) -> std::io::Re
             n => u64::from(n),
         };
         let so_far = message.as_ref().map_or(0, Vec::len) as u64;
-        if len + so_far > MAX_MESSAGE as u64 {
+        // A 64-bit length near u64::MAX must not wrap the sum past the check.
+        if len.saturating_add(so_far) > MAX_MESSAGE as u64 {
             return Err(bad("message too large"));
         }
         let mut mask = [0u8; 4];
@@ -997,6 +1053,13 @@ mod tests {
         let mut huge = vec![0x81, 0x80 | 127];
         huge.extend_from_slice(&(MAX_MESSAGE as u64 + 1).to_be_bytes());
         assert!(read_message(&mut &huge[..], &mut None).is_err());
+        // A continuation whose length would wrap the running total is over the limit too.
+        let mut wrap = client_frame(false, 1, b"a");
+        wrap.extend_from_slice(&[0x80, 0x80 | 127]);
+        wrap.extend_from_slice(&u64::MAX.to_be_bytes());
+        let mut r = &wrap[..];
+        let mut part = None;
+        assert!(read_message(&mut r, &mut part).is_err());
     }
 
     #[test]
@@ -1219,6 +1282,76 @@ mod tests {
         assert_eq!(sent(&rx)["method"], "Page.navigate");
         a.send(json!({ "id": 11, "sessionId": "S2", "method": "Page.navigate", "params": { "url": "https://example.com/" } }));
         assert_eq!(sent(&rx)["method"], "Page.navigate");
+        // Nor a data or blank page in place of the service (Chathub would take it for Messenger).
+        for (n, url) in [(12, "data:text/html,<h1>x</h1>"), (13, "about:blank")] {
+            a.send(json!({ "id": n, "sessionId": "S1", "method": "Page.navigate", "params": { "url": url } }));
+            let r = a.recv().unwrap();
+            assert_eq!(r["id"], n);
+            assert!(
+                r["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("would leave messenger")
+            );
+        }
+
+        // A second agent cannot use or detach the first one's sessions.
+        let mut b = Agent::connect(&url, None).unwrap();
+        let attach = sent(&rx);
+        assert!(bridge.route(&json!({ "id": attach["id"], "result": { "sessionId": "ROOT2" } })));
+        b.send(json!({ "id": 1, "sessionId": "S1", "method": "Runtime.evaluate", "params": { "expression": "1" } }));
+        assert!(
+            b.recv().unwrap()["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("not this agent's")
+        );
+        b.send(json!({ "id": 2, "method": "Target.detachFromTarget", "params": { "sessionId": "S1" } }));
+        assert!(
+            b.recv().unwrap()["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("one of this agent's sessions")
+        );
+        // Events in the first one's sessions do not reach it.
+        assert!(
+            bridge.route(
+                &json!({ "method": "Page.loadEventFired", "sessionId": "S1", "params": {} })
+            )
+        );
+        assert_eq!(a.recv().unwrap()["method"], "Page.loadEventFired");
+        drop(b);
+        let m = sent(&rx);
+        assert_eq!(
+            (m["method"].as_str(), m["params"]["sessionId"].as_str()),
+            (Some("Target.detachFromTarget"), Some("ROOT2"))
+        );
+
+        // An agent that never waits for replies is held to MAX_IN_FLIGHT commands in flight
+        // (8, 10 and 11 are still unanswered).
+        for n in 0..MAX_IN_FLIGHT as u64 {
+            a.send(json!({ "id": 100 + n, "method": "Target.getTargets" }));
+        }
+        let r = a.recv().unwrap();
+        assert_eq!(r["id"], 100 + MAX_IN_FLIGHT as u64 - 3);
+        assert!(
+            r["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("waiting for the browser")
+        );
+        let mut last = Value::Null;
+        for _ in 0..MAX_IN_FLIGHT - 3 {
+            last = sent(&rx);
+        }
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        // A reply frees a slot.
+        assert_eq!(a.recv().unwrap()["id"], 100 + MAX_IN_FLIGHT as u64 - 2);
+        assert_eq!(a.recv().unwrap()["id"], 100 + MAX_IN_FLIGHT as u64 - 1);
+        assert!(bridge.route(&json!({ "id": last["id"], "sessionId": "ROOT", "result": {} })));
+        assert_eq!(a.recv().unwrap()["id"], 100 + MAX_IN_FLIGHT as u64 - 4);
+        a.send(json!({ "id": 9999, "method": "Target.getTargets" }));
+        assert_eq!(sent(&rx)["method"], "Target.getTargets");
 
         // Gone: its sessions are detached, frame and page in their parents, the root last.
         drop(a);

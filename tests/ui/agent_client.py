@@ -171,6 +171,7 @@ def drive(url: str, out: str) -> dict:
         ("Network.clearBrowserCookies", {}, sid),
         ("Page.navigate", {"url": "https://example.com/"}, sid),
     ]:
+        # (Page.navigate to data:/about: is refused too: unit-tested in src/agents.rs.)
         res = cdp.call(method, params, session)
         refused[method] = res.get("error", {}).get("message", "NOT REFUSED")
     r["refused"] = refused

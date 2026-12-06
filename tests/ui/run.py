@@ -404,7 +404,8 @@ def agents_checks(got: dict, log: str, settings: str, clip: Path, expect) -> boo
     check(d.get("hidden_screenshot") == "ok", f"a screenshot of a service out of sight "
           f"({d.get('hidden_screenshot_s')} s)", f"hidden service: {d.get('hidden_screenshot')}")
     refused = d.get("refused", {})
-    check(refused and all(m != "NOT REFUSED" for m in refused.values()),
+    # Chathub's own refusal, not some other error from the browser.
+    check(refused and all(m.startswith(f"Chathub: {k} ") for k, m in refused.items()),
           f"refused {sorted(refused)}", f"not refused: {refused}")
     check(d.get("same_site_navigate") == "ok", "navigating within the service's own site",
           f"same-site navigate: {d.get('same_site_navigate')}")

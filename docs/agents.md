@@ -74,7 +74,7 @@ says why):
 | `Emulation.setDeviceMetricsOverride`, `setVisibleSize`, `Browser.setWindowBounds`, `setContentsSize` | the page is as big as its pane |
 | `Browser.setDownloadBehavior`, `Page.setDownloadBehavior` | downloads go where Chathub puts them |
 | `Network.clearBrowserCookies`, `Storage.clearCookies`, `clearDataForOrigin`, `clearDataForStorageKey` | it would sign you out |
-| `Page.navigate` to another site | a service's page stays on its site (`messenger.com`/`facebook.com`, `whatsapp.com`, `x.com`/`twitter.com`); frames inside it may go anywhere |
+| `Page.navigate` to another site, or to a `data:`, `about:` or `blob:` page | a service's page stays on its site (`messenger.com`/`facebook.com`, `whatsapp.com`, `x.com`/`twitter.com`, and their sign-in pages); frames inside it may go anywhere |
 | `Target.attachToTarget` / `setAutoAttach` without `flatten: true`, `Target.sendMessageToTarget`, `attachToBrowserTarget`, `exposeDevToolsProtocol`, `setRemoteLocations`, `Tethering.bind`, `Browser.executeBrowserCommand`, `Extensions.*` | not available through Chathub |
 
 These rules stop mistakes. They are not a sandbox: an agent that runs
@@ -109,7 +109,9 @@ over the same pipe:
 - An agent that disconnects is detached from every session it opened. When
   Chromium restarts, or access is turned off, every agent is disconnected.
 - A slow agent does not hold Chathub up: each connection has a queue of 4096
-  messages; an agent that falls further behind is disconnected.
+  messages, and a write to it may take 10 s; an agent that falls further
+  behind is disconnected. An agent may have 1024 commands waiting for the
+  browser; more get an error until replies come.
 
 The log shows `[chathub] AI agents: 127.0.0.1:<port>`, `[agents] agent N
 connected` and `[agents] agent N left`.

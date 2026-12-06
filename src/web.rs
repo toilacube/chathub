@@ -719,6 +719,13 @@ fn read_loop(
         // Chathub listens on the pipe's own session and its pages' sessions. Anything else (an
         // agent's session after the agent left) must not pass for a page's badge or window.
         if !session.is_empty() && !sh.pages.values().any(|(_, s, _)| *s == session) {
+            // A target attached there may wait for a debugger: let it run, never take it on.
+            if method == "Target.attachedToTarget"
+                && p["waitingForDebugger"] == true
+                && let Some(child) = p["sessionId"].as_str()
+            {
+                wire.send(Some(child), "Runtime.runIfWaitingForDebugger", json!({}));
+            }
             continue;
         }
         match method {
