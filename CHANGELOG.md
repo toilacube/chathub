@@ -1,14 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Settings → Zalo CLI, as in the Qt app: whether zalo-cli, its Claude Code
+  skills and its MCP server are there, and buttons that install them and copy
+  example commands. 0.2.0 had left it out.
+
 ## 0.2.0 (2026-12-06)
 
 Chathub is now a Rust app: the UI in [Rune](https://github.com/anomalyco/rune),
 the compositor in Smithay, the web services in one shared Chromium. The Qt app
 moved to `legacy/`.
 
-- Everything the Qt app did: the desktop apps hosted inside the window, the
-  web services, badges, split view, sleep, settings, shortcuts, tray,
-  notifications, links, downloads, Vietnamese interface, Omarchy accent.
+- What the Qt app did: the desktop apps hosted inside the window, the web
+  services, badges, split view, sleep, settings, shortcuts, tray,
+  notifications, links, downloads, Vietnamese interface, Omarchy accent. Not
+  yet the Zalo CLI section of Settings.
 - Vietnamese typing in every app and page, including Zalo (text-input v1 for
   Electron 22).
 - Clipboard shared with the desktop both ways, text and images;

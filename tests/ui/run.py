@@ -16,6 +16,8 @@ Then checks the log, the saved settings, the screenshots, and that no process is
   python3 -I tests/ui/run.py fit       a web page fits its pane at 1.25x (CHATHUB_TEST_SIZE=WxH)
   python3 -I tests/ui/run.py input     clipboard both ways, input method into foot and a web page
   python3 -I tests/ui/run.py ime-v1    input method into Electron 22 (Zalo's text-input v1)
+  python3 -I tests/ui/run.py zalo      Settings' Zalo CLI card installs zalo-cli, the skills and
+                                       the MCP server into a home of the test's own
   python3 -I tests/ui/run.py perf      CPU and memory per phase, startup times, frame times;
                                        CHATHUB_TEST_SIZE=WxH (logical), CHATHUB_TEST_SCALE,
                                        CHATHUB_PERF_FPS (2 by default; 60 for a monitor's pace).
@@ -78,6 +80,68 @@ def stand_ins(tmp: Path, env: dict):
         f'{bindir}/fake-telegram -T "Telegram (2)" {shell} -c "echo Telegram stand-in; exec sleep 600"'
     )
     env["CHATHUB_APP_SLACK"] = f'{bindir}/fake-slack -c "echo slack: cannot open the profile >&2; exit 3"'
+
+
+ZALO_SKILLS = ["zalo", "zalo-history", "zalo-send"]
+
+# claude for the zalo scenario: `claude mcp add --scope user zalo -- CMD` writes the server into
+# the config file of $CLAUDE_CONFIG_DIR (else ~/.claude.json), as Claude Code does.
+FAKE_CLAUDE = '''
+import json, os, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+if args[:6] != ["mcp", "add", "--scope", "user", "zalo", "--"] or len(args) != 7:
+    sys.exit(f"unexpected arguments: {args}")
+home = Path(os.environ["HOME"])
+d = os.environ.get("CLAUDE_CONFIG_DIR")
+config = Path(d) / ".claude.json" if d else home / ".claude.json"
+with open(home.parent / "claude-calls", "a") as f:
+    f.write(f"{config} {args[6]}\\n")
+time.sleep(0.6)  # long enough for the button to say so
+data = json.loads(config.read_text()) if config.exists() else {}
+data.setdefault("mcpServers", {})["zalo"] = {"type": "stdio", "command": args[6], "args": []}
+config.write_text(json.dumps(data))
+'''
+
+
+SYSTEM_BIN = {"/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/local/sbin"}
+
+
+def zalo_home(tmp: Path, env: dict) -> str | None:
+    """A home of the test's own with a Zalo for Linux install (clients and skills) and a second
+    Claude Code config dir in use; a fake claude first on PATH, and the user's own zalo-cli,
+    zalo-mcp and claude out of it. Chathub's Settings install into this home, never into yours.
+    Returns why the scenario cannot run, if it cannot."""
+    dirs = []
+    for d in env.get("PATH", "").split(":"):
+        has = [t for t in ("zalo-cli", "zalo-mcp", "claude") if d and (Path(d) / t).exists()]
+        if not has:
+            dirs.append(d)
+        elif d in SYSTEM_BIN:
+            # A claude there is behind the fake one; a zalo-cli there would count as installed.
+            if has != ["claude"]:
+                return f"{d} has {', '.join(has)}"
+            dirs.append(d)
+    home = tmp / "home"
+    src = home / ".local/share/zalo-linux/current"
+    (src / "clients").mkdir(parents=True)
+    for tool in ("zalo-cli", "zalo-mcp"):
+        (src / "clients" / f"{tool}.mjs").write_text("")
+    for skill in ZALO_SKILLS:
+        (src / "skills" / skill).mkdir(parents=True)
+        (src / "skills" / skill / "SKILL.md").write_text("---\n")
+    (home / ".claude-work").mkdir()
+    (home / ".claude-work" / ".claude.json").write_text("{}")
+    claude = tmp / "bin" / "claude"
+    claude.write_text(f"#!{sys.executable} -I\n{FAKE_CLAUDE}")
+    claude.chmod(0o755)
+    env["HOME"] = str(home)
+    # Font and shader caches stay where they are.
+    env["XDG_CACHE_HOME"] = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "CLAUDE_CONFIG_DIR"):
+        env.pop(k, None)
+    env["PATH"] = ":".join([str(tmp / "bin")] + [d for d in dirs if d])
+    return None
 
 
 CLK_TCK = os.sysconf("SC_CLK_TCK")
@@ -321,6 +385,12 @@ def run(name: str, lang: str, keep: bool) -> bool:
             f"{electron} --user-data-dir={tmp}/electron22 --no-sandbox --ozone-platform=wayland "
             f"--enable-features=UseOzonePlatform --enable-wayland-ime")
         clip.mkdir(exist_ok=True)
+    if name == "zalo":
+        why = zalo_home(tmp, env)
+        if why:
+            print(f"SKIP: {why}: the scenario needs a PATH without the real tools")
+            shutil.rmtree(tmp, ignore_errors=True)
+            return True
     scale, size = "1", "1200x800"
     if name == "fit":
         # A 2560x1440 monitor at 1.25x and a zoomed web service: the page still fits its pane.
@@ -468,6 +538,37 @@ def run(name: str, lang: str, keep: bool) -> bool:
             ok = fail(f"Electron 22's field: {read('v1-typed')}")
         else:
             print("ok: input method commit -> Electron 22 (text-input v1): 'Tiếng Việt'")
+    if name == "zalo":
+        home = tmp / "home"
+        src = home / ".local/share/zalo-linux/current"
+        for tool in ("zalo-cli", "zalo-mcp"):
+            w = home / ".local/bin" / tool
+            if not (os.access(w, os.X_OK) and f"/clients/{tool}.mjs" in w.read_text()):
+                ok = fail(f"{w} is not a wrapper for {tool}")
+            else:
+                print(f"ok: {tool} installed in ~/.local/bin")
+        for conf in (".claude", ".claude-work"):
+            links = {s: home / conf / "skills" / s for s in ZALO_SKILLS}
+            bad = [s for s, l in links.items() if not l.is_symlink() or Path(os.readlink(l)) != src / "skills" / s]
+            if bad:
+                ok = fail(f"skills not linked into ~/{conf}/skills: {bad}")
+            else:
+                print(f"ok: skills linked into ~/{conf}/skills")
+        for config in (home / ".claude.json", home / ".claude-work" / ".claude.json"):
+            data = json.loads(config.read_text()) if config.exists() else {}
+            if data.get("mcpServers", {}).get("zalo", {}).get("command") != str(home / ".local/bin/zalo-mcp"):
+                ok = fail(f"no zalo MCP server in {config}: {data}")
+            else:
+                print(f"ok: MCP server added to {config.relative_to(home)}")
+        calls = (tmp / "claude-calls").read_text().splitlines() if (tmp / "claude-calls").exists() else []
+        if len(calls) != 2:
+            ok = fail(f"claude mcp add ran {len(calls)} times, not once per config: {calls}")
+        copies = (clip / "copies").read_text().splitlines() if (clip / "copies").exists() else []
+        texts = [bytes.fromhex(c.split(" ", 1)[1]).decode() for c in copies if c.startswith("text/plain")]
+        if len(texts) != 1 or not texts[0].startswith("zalo-cli status"):
+            ok = fail(f"the example commands did not reach the clipboard: {copies}")
+        else:
+            print("ok: example commands copied to the desktop clipboard")
 
     if name == "perf":
         sampler.thread.join(timeout=5)

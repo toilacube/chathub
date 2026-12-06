@@ -33,8 +33,32 @@ How the pieces fit: [docs/architecture.md](docs/architecture.md).
 - Clipboard shared with the desktop both ways, text and images.
 - Sleep for rarely used services. Turn a service off. Do not disturb.
   Light/dark mode. Zoom per web service. English and Vietnamese UI.
-- `chathub --start|--stop|--state telegram|slack|zalo` for scripts and
-  zalo-cli.
+- `chathub --start|--stop|--state telegram|slack|zalo` for scripts.
+- [zalo-cli](#zalo-cli): Zalo from the terminal and from Claude Code, through
+  the Zalo in Chathub, set up from Settings.
+
+## zalo-cli
+
+zalo-cli reads and sends Zalo messages from the terminal or from Claude Code,
+through the Zalo running in Chathub. It comes with Zalo for Linux
+(zalo-linux, Zalo's official app repackaged for Linux; not published yet). When
+Zalo is not running, zalo-cli starts it inside Chathub; `zalo-cli stop` stops
+it there.
+
+**Settings → Zalo CLI** shows whether zalo-cli, its Claude Code skills
+(`zalo`, `zalo-history`, `zalo-send`) and its MCP server are there, and sets
+them up: `zalo-cli` and `zalo-mcp` in `~/.local/bin`, the skills linked into
+each Claude Code config dir in use (`~/.claude`, `$CLAUDE_CONFIG_DIR`,
+`~/.claude-*`), and `claude mcp add --scope user zalo -- zalo-mcp` for each.
+A skill folder of your own with the same name is left alone.
+
+```sh
+zalo-cli status                  # is Zalo running, who is logged in
+zalo-cli chats                   # conversations, newest first
+zalo-cli read <chat> --since 7d  # a name, any unique part, accents optional
+zalo-cli send <chat> "text"      # sends as you
+zalo-cli watch                   # new messages as they come
+```
 
 ## Supported
 
@@ -51,8 +75,9 @@ How the pieces fit: [docs/architecture.md](docs/architecture.md).
 
 | Feature | Arch Linux / Omarchy<br><sub>Core Ultra 5 iGPU, 3 monitors at 1×, 1.25×, 2×</sub> | Ubuntu 24.04<br><sub>VM, no GPU (llvmpipe)</sub> |
 | --- | --- | --- |
-| Unit tests (48) | ✅ | ✅ |
+| Unit tests | ✅ | ✅ |
 | Headless UI scenarios: smoke (en, vi), sleep, fit, input, ime-v1 | ✅ | ✅ (Chromium snap) |
+| Settings → Zalo CLI (headless `zalo` scenario, stand-in zalo-linux and `claude`) | ✅ | not tested |
 | Telegram, Slack, Zalo inside the window | ✅ daily use | ✅ Telegram and Slack snaps, first screen |
 | Web services, badges, notifications, links, downloads | ✅ daily use | ✅ headless |
 | Vietnamese input (fcitx5) | ✅ daily use | ✅ headless (simulated input method) |
