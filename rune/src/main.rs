@@ -88,6 +88,9 @@ pub struct Hub {
     quit_sent: bool,
     /// Set once the compositor has stopped the apps and the browser.
     comp_done: Arc<(Mutex<bool>, Condvar)>,
+    images: Option<rune::ImageCache>,
+    /// Each service's icon for the sidebar: the installed app's, or the page's.
+    pub icons: HashMap<String, rune::Image>,
 }
 
 impl Hub {
@@ -377,6 +380,12 @@ impl Hub {
                     .map_or(file.clone(), |n| n.to_string_lossy().into_owned());
                 desktop::notify(&service, &title, &name, false, || {});
             }
+            web::Event::Icon { service, png } => {
+                if let Some(images) = &self.images {
+                    eprintln!("[chathub] {service} icon");
+                    self.icons.insert(service, images.load(png));
+                }
+            }
             web::Event::Exited(why) => eprintln!("[web] browser exited: {why}"),
             web::Event::Log(line) => {
                 if std::env::var_os("CHATHUB_DEBUG").is_some() {
@@ -501,6 +510,8 @@ fn tray_icon(accent: &str, unread: bool) -> TrayIcon {
 
 // ---- input ------------------------------------------------------------------------------------
 
+/// The icon inside a sidebar tile, in points (as the Qt app's 26 px favicon).
+pub const ICON_PT: f32 = 26.0;
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 const BTN_MIDDLE: u32 = 0x112;
@@ -695,6 +706,12 @@ pub fn content_wheel(s: &mut Hub, w: &rune::WheelEvent) {
 fn setup(s: &mut Hub, waker: Waker) {
     let Some(start) = s.start.take() else { return };
     let handle = s.handle.clone();
+    let images = rune::ImageCache::new(waker.clone());
+    for app in start.apps.iter().filter(|a| !a.icon.is_empty()) {
+        s.icons
+            .insert(app.id.clone(), images.file(&app.icon, ICON_PT, 2.0));
+    }
+    s.images = Some(images);
     let publish = Box::new({
         let handle = handle.clone();
         move |scene: Scene| handle.update(move |s: &mut Hub, _| s.on_scene(scene))
@@ -967,6 +984,8 @@ fn main() {
         compositor_running: false,
         quit_sent: false,
         comp_done: Arc::new((Mutex::new(false), Condvar::new())),
+        images: None,
+        icons: HashMap::new(),
     })
     .run();
 }

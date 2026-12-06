@@ -102,7 +102,12 @@ def run(name: str, lang: str, keep: bool) -> bool:
         (tmp / "settings.ini").write_text("[whatsapp]\nhibernate=true\n[x]\nhibernate=true\n")
         env["CHATHUB_HIBERNATE_MS"] = "3000"
         env["CHATHUB_HIBERNATE_CHECK_MS"] = "500"
-    args = [str(BIN), "--realtime", "--script", str(script), "--size", "1200x800", "--scale", "1",
+    scale, size = "1", "1200x800"
+    if name == "fit":
+        # A 2560x1440 monitor at 1.25x and a zoomed web service: the page still fits its pane.
+        (tmp / "settings.ini").write_text("[messenger]\nzoom=0.9\n")
+        scale, size = "1.25", os.environ.get("CHATHUB_TEST_SIZE", "2048x1100")
+    args = [str(BIN), "--realtime", "--script", str(script), "--size", size, "--scale", scale,
             "--fps", "2", "--duration", "auto", "--out", str(out)]
     print(f"[ui] {name} ({lang}): {' '.join(args)}")
     start = time.time()
@@ -156,6 +161,7 @@ def run(name: str, lang: str, keep: bool) -> bool:
         expect("[chathub] zalo window", "Zalo stand-in mapped")
         expect("[chathub] telegram window", "Telegram stand-in mapped")
         expect("[chathub] messenger window", "Messenger page mapped")
+        expect("[chathub] messenger icon", "the page's icon reached the sidebar")
         expect("[chathub] slack crashed", "Slack's crash loop detected")
         expect("[desktop] open https://example.org/", "external link sent to the system browser")
         done = "Đã tải xong" if lang == "vi" else "Download finished"
