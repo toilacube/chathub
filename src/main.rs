@@ -966,6 +966,9 @@ fn main() {
         .collect();
     let accent = theme::read_accent(&home().join(".config/omarchy"));
 
+    // The window's Wayland app_id: matches chathub.desktop (StartupWMClass), so the desktop shows
+    // its icon and window rules can name it.
+    rune::set_app_id("chathub");
     let (tx, rx) = channel::channel::<Input>();
     let spec = AppSpec {
         setup: Some(setup),

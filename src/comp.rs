@@ -113,7 +113,7 @@ pub enum Input {
         web: Vec<WebService>,
     },
     Start(String),
-    /// `chathub-rune --start|--stop|--state <app>` (the UI already checked the app is on).
+    /// `chathub --start|--stop|--state <app>` (the UI already checked the app is on).
     Command {
         verb: String,
         id: String,

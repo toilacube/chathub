@@ -1,0 +1,34 @@
+# The Qt 6 app Chathub was before the Rune rewrite. Kept to build and compare; the package
+# is `chathub-qt` and replaces the Rune `chathub` package (both install /usr/bin/chathub).
+pkgname=chathub-qt
+pkgver=0.1.0
+pkgrel=8
+pkgdesc='Telegram, Slack and Zalo desktop apps with Messenger, WhatsApp and X in one window (legacy Qt app)'
+arch=('x86_64' 'aarch64')
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative' 'qt6-webengine' 'qt6-wayland' 'qt6-svg' 'xdg-desktop-portal' 'wl-clipboard'
+         'wayland')
+provides=('chathub')
+conflicts=('chathub')
+# Zalo is built on this machine from its official installer (zalo-linux), so
+# it cannot come with Chathub; zalo-cli ships with it, matching its version.
+optdepends=('zalo-linux: the Zalo app, zalo-cli and its Claude Code skills'
+            'telegram-desktop: the Telegram app'
+            'slack-desktop: the Slack app'
+            'nodejs: zalo-cli')
+makedepends=('gcc' 'make' 'wayland-protocols')
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir/.."
+  ./bin/build
+}
+
+package() {
+  cd "$startdir/.."
+  install -Dm755 build/chathub "$pkgdir/usr/bin/chathub"
+  install -Dm644 ../LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$startdir/chathub.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/chathub.svg"
+  install -Dm644 "$startdir/chathub.desktop" "$pkgdir/usr/share/applications/chathub.desktop"
+}

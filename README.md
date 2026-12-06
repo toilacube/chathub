@@ -1,57 +1,74 @@
 # Chathub
 
-![Chathub](docs/screenshot.png)
+![Chathub in split view: Telegram beside Zalo, unread badges on the sidebar](docs/screenshot.png)
+
+<sub>From the headless UI test: the desktop apps here are stand-in terminals.</sub>
 
 Telegram, Slack and Zalo (their real desktop apps) with Messenger, WhatsApp and
-X (on the web) in one window, for Omarchy. A sibling of Chatdock, which keeps
-every service on the web.
+X (on the web) in one window, for Linux on Wayland. Built for
+[Omarchy](https://omarchy.org), works on any Wayland desktop.
 
-Chathub is a small Wayland compositor (Qt Wayland Compositor): Telegram
-Desktop, the Slack app and Zalo for Linux run as its clients and draw into its
-window, beside the web chats in Qt WebEngine.
+Chathub is a small Wayland compositor inside an app window. The desktop apps
+run as its clients and draw into its window; the web services are Chromium
+`--app` windows hosted the same way. The UI is written in Rust with
+[Rune](https://github.com/anomalyco/rune), the compositor with
+[Smithay](https://github.com/Smithay/smithay).
 
-- The desktop apps are the official ones, with their own sign-in, settings,
-  notifications and updates. Chathub starts them when it starts (or
-  when you turn a service on), restarts one that crashes, and quits them when
-  it quits. Menus, dialogs, links (to your browser) and the clipboard work as
-  on the desktop, and so does typing Vietnamese (fcitx5) in Telegram and Slack.
-  - Telegram Desktop: `~/.local/share/telegram/Telegram/Telegram` (telegram.org
-    build) or `telegram-desktop`.
-  - Slack: `~/.local/share/slack-desktop/slack` (slack.com's .deb unpacked) or
-    `slack-desktop`.
-  - Zalo: `~/.local/bin/zalo` from zalo-linux. Zalo runs once: stop zalo-cli's
-    background server (`zalo-cli stop`) before opening it in Chathub.
-  - An app already open outside Chathub stays there; Chathub says so. Quit it
-    there and press Start.
-- The web services have their own profiles: you sign in once on their page
-  and stay signed in (`~/.local/share/chathub/QtWebEngine/<service>`).
-  Notifications go through mako; clicking one opens that service.
-- Unread counts show as a red badge on the sidebar (up to 99+) and in the
-  window title: Telegram and Slack put them in their window titles, the web
-  services report theirs.
-- Split view shows two chats side by side: `Ctrl+\`, the split button on
-  the sidebar, or Ctrl+click a service. Drag the divider to share the width
-  (double-click resets it); clicking into a pane makes it the one shortcuts
-  act on.
-- A crashed service reloads by itself without touching the others.
-- Services you rarely use can sleep after 15 minutes out of sight to free
-  their memory (off by default, since a sleeping service gets no messages),
-  or be turned off entirely.
-- Light and dark mode, switched from the sidebar, for Chathub and the web
-  chats; the desktop apps have their own setting.
-- Closing the window keeps the chats running in the background; launching
-  Chathub again brings it back. `Ctrl+Q` quits.
-- Links outside a service open in your browser; uploads use the desktop's file
-  chooser; downloads land in `~/Downloads`.
+## Features
+
+- **The official desktop apps**, with their own sign-in, settings,
+  notifications and updates. Chathub starts them with it (or when you turn a
+  service on), restarts one that crashes, and quits them when it quits.
+  - Telegram Desktop: `~/.local/share/telegram/Telegram/Telegram` (the
+    telegram.org build) or `/usr/bin/telegram-desktop`.
+  - Slack: `~/.local/share/slack-desktop/slack` (slack.com's `.deb` unpacked)
+    or `/usr/lib/slack/slack`.
+  - Zalo: `~/.local/bin/zalo` or `/usr/bin/zalo`, from zalo-linux (Zalo's
+    official app repackaged for Linux; not published yet).
+  - An app already open outside Chathub stays there; Chathub says so.
+- **Web services in one shared Chromium**, one profile per service: sign in
+  once and stay signed in. Notifications reach the desktop and open the
+  service when clicked; links go to your browser; downloads land in
+  `~/Downloads`.
+- **Unread counts** as a badge on the sidebar and in the window title and tray.
+- **Split view**: two chats side by side (`Ctrl+\`, the sidebar button or
+  Ctrl+click), with a draggable divider.
+- **Typing Vietnamese** (or any input method through fcitx5) in every app and
+  page: text-input v3 for Telegram, Slack and Chromium, text-input v1 for Zalo
+  (Electron 22).
+- **Clipboard shared with the desktop** both ways, text and images.
+- **Sleep and off**: a service you rarely use can sleep after 15 minutes out
+  of sight to free its memory, or be turned off.
+- Light and dark mode, do not disturb, zoom per web service, the Omarchy
+  accent color, an English and a Vietnamese interface.
+- Closing the window keeps the chats running (tray icon); launching Chathub
+  again brings it back. `Ctrl+Q` quits.
+- `chathub --start|--stop|--state telegram|slack|zalo` controls the desktop
+  apps of the running Chathub; zalo-cli (part of zalo-linux) uses it.
 
 ## Install
 
+Arch Linux and Omarchy:
+
 ```sh
-bin/install
+git clone https://github.com/toilacube/chathub
+cd chathub
+bin/install        # builds the chathub package and installs it with pacman
 ```
 
-Then open Chathub from the app launcher (`Super + Space`). To start it hidden
-at login, add this to `~/.config/hypr/autostart.conf`:
+It needs `chromium`, `wl-clipboard`, `libnotify`, `xdg-utils` and a Vulkan
+driver; `rustup` builds it with the toolchain pinned in `rust-toolchain.toml`.
+
+Other distributions: install Rust with rustup, Chromium, wl-clipboard,
+libnotify and xdg-utils, then
+
+```sh
+bin/build                      # target/release/chathub
+./target/release/chathub
+```
+
+To start it hidden at login (Hyprland), add to
+`~/.config/hypr/autostart.conf`:
 
 ```
 exec-once = uwsm-app -- chathub --hidden
@@ -66,8 +83,8 @@ Every shortcut uses Ctrl, so typing in a chat never triggers one.
 | `Ctrl+1` … `Ctrl+9` | Open a service |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous service |
 | `Ctrl+\` / Ctrl+click | Split view |
-| `Ctrl+R` | Reload a web service (in an app, the app's own key) |
-| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom a web service in / out / reset (saved per service) |
+| `Ctrl+R` | Reload a web service |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom a web service in / out / reset |
 | `Ctrl+Shift+D` | Do not disturb |
 | `Ctrl+Shift+L` | Light or dark |
 | `Ctrl+,` | Settings |
@@ -75,41 +92,63 @@ Every shortcut uses Ctrl, so typing in a chat never triggers one.
 | `Ctrl+Q` | Quit |
 | `F1` | Show the shortcuts |
 
+While a desktop app has the keyboard, only `Ctrl+1` … `9`, `Ctrl+Tab`,
+`Ctrl+W`, `Ctrl+Q` and `F1` stay with Chathub; every other key goes to the app.
+
 Right-click a service in the sidebar to reload it (restart, for an app), open
-it beside the current one, toggle its notifications, sound (web services) or
-sleeping, put it to sleep now, or turn it off. A sleeping or turned-off app is
-quit and starts again when you open it.
+it beside the current one, toggle its notifications or sleeping, put it to
+sleep now, or turn it off.
 
-## Develop
+## Configuration
 
-```sh
-bin/build    # build/chathub
-bin/test     # unit tests, offscreen
-bin/sandbox start            # run build/chathub on a hidden workspace with
-bin/sandbox ctl eval <js>    # throwaway data (apps logged out); drive it
-bin/sandbox ctl grab x.png   # through a debug socket, without focus
-bin/sandbox stop             # quit and delete the throwaway data
-```
+Settings are saved in `~/.config/chathub-rune/settings.ini`, the web profiles
+in `~/.local/share/chathub-rune/web` (the `-rune` names keep them apart from
+the legacy Qt app's). Environment variables:
 
-How the apps are hosted (src/nativehost.cpp, src/NativeView.qml, Main.qml):
+| Variable | Default | What |
+| --- | --- | --- |
+| `CHATHUB_SETTINGS` | `~/.config/chathub-rune/settings.ini` | settings file |
+| `CHATHUB_WEB_PROFILE` | `~/.local/share/chathub-rune/web` | Chromium user data directory |
+| `CHATHUB_DOWNLOADS` | `~/Downloads` | where downloads land |
+| `CHATHUB_CHROMIUM` | `/usr/lib/chromium/chromium` | browser binary |
+| `CHATHUB_WEB_FLAGS` | none | extra Chromium switches, e.g. `--disable-gpu` |
+| `CHATHUB_WEB_<ID>` | the service's site | web address of `MESSENGER`, `WHATSAPP` or `X` |
+| `CHATHUB_APP_<ID>` | the installed app | `"program args"` for `TELEGRAM`, `SLACK` or `ZALO` |
+| `CHATHUB_PROFILE_DIR` | none | a separate profile per desktop app |
+| `CHATHUB_LANGUAGE` | the Omarchy language | `en` or `vi` |
+| `CHATHUB_WAYLAND_SOCKET` | `chathub-rune-$USER` | the compositor's socket; the control socket is `$XDG_RUNTIME_DIR/<it>.control` |
+| `CHATHUB_INSTANCE_ID` | `dev.chathub.Rune` | single-instance id |
+| `CHATHUB_RENDER_NODE` | `/dev/dri/renderD128` | GPU offered to the apps for dmabuf |
+| `CHATHUB_CLIPBOARD=off` | on | no clipboard bridge with the desktop |
+| `CHATHUB_WL_PASTE` / `CHATHUB_WL_COPY` | `wl-paste` / `wl-copy` | clipboard commands |
+| `CHATHUB_HIBERNATE_MS` / `CHATHUB_HIBERNATE_CHECK_MS` | 15 min / 30 s | sleep timeout and how often it is checked |
+| `CHATHUB_DESKTOP=log` | off | log notifications and links instead of showing them; no tray |
+| `CHATHUB_DEBUG=1` | off | log commits, input, page logs and CDP traffic |
 
-- The compositor listens on `chathub-$USER` and starts each app with
-  `WAYLAND_DISPLAY` set to it; `CHATHUB_APP_<ID>="program args"` replaces an
-  app's command, `CHATHUB_PROFILE_DIR` gives every app a separate profile.
-- Clients hand their GPU buffers over linux-dmabuf
-  (`QT_WAYLAND_HARDWARE_INTEGRATION=linux-dmabuf-v1`, `QSG_RENDER_LOOP=basic`).
-  The window's scale is rounded up (`QT_SCALE_FACTOR_ROUNDING_POLICY=Ceil`) to
-  match the integer scale the apps draw at.
-- Slack types through text-input v3 (`--enable-wayland-ime
-  --wayland-text-input-version=3`); Telegram talks to fcitx5 itself. Keyboard
-  focus goes to an app only while Chathub's window is active.
-- The clipboard is bridged with `wl-copy` / `wl-paste --watch`; xdg-open is
-  wrapped so links open on the desktop.
-- Not there yet: xdg-activation (a notification click raises the app inside
-  Chathub only if Chathub is already in front), primary selection, Zalo's
-  unread count, and typing Vietnamese in Zalo (Electron 22 wants text-input
-  v1, which Qt does not offer) is untested.
-- `spikes/nested-compositor` is the prototype this started from.
+## Performance
 
-Settings are in `~/.config/chathub/settings.ini`. The interface follows the
-Omarchy language (`vi` is included) and accent color live.
+On a desktop Intel Core Ultra 5 with its integrated GPU, a 2560×1440 monitor
+at 1.25×, three web services and two desktop apps open: Chathub itself uses
+about 3% of one core and 270 MiB at rest, Chromium 230 MiB for all three test
+pages, and a frame takes 0.4 ms of CPU (p50). An app redrawing its whole
+window non-stop costs about one core, because client buffers are still copied
+on the CPU. Measurements, method and known costs:
+[docs/performance.md](docs/performance.md).
+
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md): threads, the compositor, the
+  web services, input, clipboard and the control socket.
+- [docs/testing.md](docs/testing.md): unit tests and the headless UI tests.
+- [docs/performance.md](docs/performance.md): CPU, memory and frame times.
+- [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+
+## The Qt app
+
+Chathub was a C++ / Qt 6 app (Qt Quick, Qt Wayland Compositor, Qt WebEngine)
+until 0.2.0. It lives in [legacy/](legacy/README.md), still builds, and gets no
+new features.
+
+## License
+
+[MIT](LICENSE).

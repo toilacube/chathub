@@ -16,6 +16,10 @@ Then checks the log, the saved settings, the screenshots, and that no process is
   python3 -I tests/ui/run.py fit       a web page fits its pane at 1.25x (CHATHUB_TEST_SIZE=WxH)
   python3 -I tests/ui/run.py input     clipboard both ways, input method into foot and a web page
   python3 -I tests/ui/run.py ime-v1    input method into Electron 22 (Zalo's text-input v1)
+  python3 -I tests/ui/run.py perf      CPU and memory per phase, startup times, frame times;
+                                       CHATHUB_TEST_SIZE=WxH (logical), CHATHUB_TEST_SCALE,
+                                       CHATHUB_PERF_FPS (2 by default; 60 for a monitor's pace).
+                                       Writes shots/perf-<size>-<scale>-<fps>/report.{md,json}.
 """
 
 import json
@@ -28,8 +32,8 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent  # rune/
-BIN = ROOT / "target" / "release" / "chathub-rune"
+ROOT = HERE.parent.parent  # the repository
+BIN = Path(os.environ.get("CHATHUB_BIN") or ROOT / "target" / "release" / "chathub")
 
 
 def fail(msg):
@@ -75,6 +79,150 @@ def stand_ins(tmp: Path, env: dict):
     env["CHATHUB_APP_SLACK"] = f'{bindir}/fake-slack -c "echo slack: cannot open the profile >&2; exit 3"'
 
 
+CLK_TCK = os.sysconf("SC_CLK_TCK")
+
+
+def tree(root: int):
+    """`root` and its descendants: {pid: (ppid, exe, cpu ticks)}."""
+    procs = {}
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            stat = (d / "stat").read_text()
+            fields = stat[stat.rindex(")") + 2:].split()
+            exe = os.readlink(d / "exe")
+        except (OSError, ValueError):
+            continue
+        procs[int(d.name)] = (int(fields[1]), exe, int(fields[11]) + int(fields[12]))
+    keep, todo = {}, [root]
+    while todo:
+        p = todo.pop()
+        if p in procs and p not in keep:
+            keep[p] = procs[p]
+            todo.extend(c for c, v in procs.items() if v[0] == p)
+    return keep
+
+
+def pss_kib(pid: int) -> int:
+    try:
+        for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines():
+            if line.startswith("Pss:"):
+                return int(line.split()[1])
+    except OSError:
+        pass
+    return 0
+
+
+def group(pid: int, root: int, exe: str) -> str:
+    if pid == root:
+        return "chathub"
+    if "chromium" in exe or "chrome" in exe:
+        return "chromium"
+    return "apps"
+
+
+class Sampler:
+    """Samples Chathub's process tree while a scenario runs: CPU time and PSS per group
+    (Chathub itself, Chromium, the stand-in apps), and when log lines first appear."""
+
+    GROUPS = ("chathub", "chromium", "apps")
+
+    def __init__(self, proc, log: Path, start: float, watch):
+        import threading
+        self.proc, self.log, self.start, self.watch = proc, log, start, watch
+        self.samples = []  # (t, {group: ticks}, {group: pss KiB}, {group: processes})
+        self.seen = {}
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        n = 0
+        while self.proc.poll() is None:
+            t = time.time() - self.start
+            text = self.log.read_text(errors="replace") if self.log.exists() else ""
+            for w in self.watch:
+                if w not in self.seen and w in text:
+                    self.seen[w] = t
+            # PSS costs a walk of every mapping: once a second is enough.
+            procs = tree(self.proc.pid)
+            ticks = {g: 0 for g in self.GROUPS}
+            pss = {g: 0 for g in self.GROUPS}
+            count = {g: 0 for g in self.GROUPS}
+            for pid, (_, exe, cpu) in procs.items():
+                g = group(pid, self.proc.pid, exe)
+                ticks[g] += cpu
+                count[g] += 1
+                if n % 4 == 0:
+                    pss[g] += pss_kib(pid)
+            self.samples.append((t, ticks, pss if n % 4 == 0 else None, count))
+            n += 1
+            time.sleep(0.25)
+
+    def window(self, a: float, b: float):
+        """CPU % of one core and mean PSS (MiB) per group between a and b seconds."""
+        inside = [s for s in self.samples if a <= s[0] <= b]
+        if len(inside) < 2:
+            return None
+        (t0, k0, _, _), (t1, k1, _, c1) = inside[0], inside[-1]
+        out = {}
+        for g in self.GROUPS:
+            mem = [s[2][g] for s in inside if s[2]]
+            # A process that exits inside the window takes its ticks along: clamp at zero.
+            cpu = max(0, k1[g] - k0[g]) / CLK_TCK / (t1 - t0) * 100
+            out[g] = {"cpu_pct": round(cpu, 1), "pss_mib": round(sum(mem) / len(mem) / 1024, 1) if mem else None,
+                      "processes": c1[g]}
+        return out
+
+
+PERF_WINDOWS = [
+    ("desktop app on screen, idle", 9.0, 16.0),
+    ("desktop app printing non-stop (seq)", 19.0, 27.5),
+    ("web service on screen, idle", 31.0, 40.0),
+    ("split view (web + desktop app), idle", 43.0, 50.0),
+]
+PERF_EVENTS = ["[comp] listening", "[chathub] telegram window", "[chathub] zalo window",
+               "[chathub] messenger window", "[chathub] x window", "[chathub] messenger icon"]
+
+
+def perf_report(sampler: Sampler, log: str, out: Path, size: str, scale: str) -> str:
+    rows = []
+    for name, a, b in PERF_WINDOWS:
+        w = sampler.window(a, b)
+        if w:
+            rows.append((name, w))
+    stats = list(dict.fromkeys(line for line in log.splitlines() if line.startswith("rune: ")))
+    stripped = None
+    with tempfile.TemporaryDirectory() as d:
+        if shutil.which("strip") and subprocess.run(["strip", "-o", f"{d}/c", str(BIN)]).returncode == 0:
+            stripped = os.path.getsize(f"{d}/c")
+    peak = {g: max((s[2][g] for s in sampler.samples if s[2]), default=0) for g in Sampler.GROUPS}
+    data = {"size": size, "scale": scale, "windows": dict(rows), "events_s": sampler.seen,
+            "peak_pss_mib": {g: round(v / 1024, 1) for g, v in peak.items()},
+            "binary_bytes": os.path.getsize(BIN), "binary_stripped_bytes": stripped, "rune": stats}
+    (out / "report.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
+    fps = os.environ.get("CHATHUB_PERF_FPS", "2")
+    data["fps"] = fps
+    (out / "report.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
+    md = [f"Window {size} at scale {scale}, headless at {fps} frames a second; 3 web services on the local test page, Telegram and Zalo "
+          "stand-ins (foot), a Slack stand-in that keeps crashing.", "",
+          "| Phase | Chathub CPU | Chromium CPU | Apps CPU | Chathub PSS | Chromium PSS | Apps PSS |",
+          "| --- | --- | --- | --- | --- | --- | --- |"]
+    for name, w in rows:
+        c, b, a = w["chathub"], w["chromium"], w["apps"]
+        md.append(f"| {name} | {c['cpu_pct']}% | {b['cpu_pct']}% ({b['processes']} proc) | {a['cpu_pct']}% | "
+                  f"{c['pss_mib']} MiB | {b['pss_mib']} MiB | {a['pss_mib']} MiB |")
+    md += ["", "| Event | Seconds after launch |", "| --- | --- |"]
+    md += [f"| `{e}` | {t:.2f} |" for e, t in sorted(sampler.seen.items(), key=lambda x: x[1])]
+    md += ["", f"Peak PSS: Chathub {data['peak_pss_mib']['chathub']} MiB, Chromium "
+           f"{data['peak_pss_mib']['chromium']} MiB, apps {data['peak_pss_mib']['apps']} MiB.",
+           f"Binary: {data['binary_bytes'] / 1e6:.1f} MB as built (debug line tables), "
+           + (f"{stripped / 1e6:.1f} MB stripped." if stripped else "strip unavailable."), "",
+           "Rune's own frame statistics:", "", "```", *stats, "```"]
+    (out / "report.md").write_text("\n".join(md) + "\n")
+    return "\n".join(md)
+
+
 def electron_runtime(electron: Path, app: Path, dest: Path) -> Path:
     """The Electron runtime running `app`, never the app packed beside it: zalo-linux's Electron
     has Zalo in resources/app, which Electron runs whatever its command line says. Electron finds
@@ -100,7 +248,11 @@ def electron_runtime(electron: Path, app: Path, dest: Path) -> Path:
 def run(name: str, lang: str, keep: bool) -> bool:
     script = HERE / f"{name}.json"
     tmp = Path(tempfile.mkdtemp(prefix=f"chathub-ui-{name}-"))
-    out = ROOT / "tests" / "ui" / "shots" / (name if lang == "en" else f"{name}-{lang}")
+    label = name if lang == "en" else f"{name}-{lang}"
+    if name == "perf":
+        label += "-" + "-".join(os.environ.get(k, d) for k, d in [
+            ("CHATHUB_TEST_SIZE", "1200x800"), ("CHATHUB_TEST_SCALE", "1"), ("CHATHUB_PERF_FPS", "2")])
+    out = ROOT / "tests" / "ui" / "shots" / label
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -157,12 +309,22 @@ def run(name: str, lang: str, keep: bool) -> bool:
         # A 2560x1440 monitor at 1.25x and a zoomed web service: the page still fits its pane.
         (tmp / "settings.ini").write_text("[messenger]\nzoom=0.9\n")
         scale, size = "1.25", os.environ.get("CHATHUB_TEST_SIZE", "2048x1100")
-    args = [str(BIN), "--realtime", "--script", str(script), "--size", size, "--scale", scale,
-            "--fps", "2", "--duration", "auto", "--out", str(out)]
+    fps = "2"
+    if name == "perf":
+        size = os.environ.get("CHATHUB_TEST_SIZE", size)
+        scale = os.environ.get("CHATHUB_TEST_SCALE", scale)
+        fps = os.environ.get("CHATHUB_PERF_FPS", "2")
+        env["RUNE_GPU_LOG"] = "1"  # the report names the GPU the numbers were taken on
+    args =[str(BIN), "--realtime", "--script", str(script), "--size", size, "--scale", scale,
+            "--fps", fps, "--duration", "auto"]
+    if name != "perf":
+        # Writing a PNG every frame costs Chathub's process CPU: perf runs without screenshots.
+        args += ["--out", str(out)]
     print(f"[ui] {name} ({lang}): {' '.join(args)}")
     start = time.time()
     logfile = open(out / "log.txt", "wb")
     proc = subprocess.Popen(args, env=env, stdout=logfile, stderr=subprocess.STDOUT)
+    sampler = Sampler(proc, out / "log.txt", start, PERF_EVENTS) if name == "perf" else None
     commands = []
     if name == "smoke":
         # zalo-cli's commands, from another process while Chathub runs.
@@ -170,7 +332,7 @@ def run(name: str, lang: str, keep: bool) -> bool:
             time.sleep(max(0.0, start + at - time.time()))
             r = subprocess.run([str(BIN), cmd, "telegram"], env=env, capture_output=True, timeout=30)
             commands.append((cmd, r.returncode, r.stdout.decode().strip(), r.stderr.decode().strip()))
-            print(f"[ui] chathub-rune {cmd} telegram -> {r.returncode} {r.stdout.decode().strip()!r}")
+            print(f"[ui] chathub {cmd} telegram -> {r.returncode} {r.stdout.decode().strip()!r}")
     if name == "input":
         # Someone copies on the desktop while Chathub runs.
         time.sleep(max(0.0, start + 11.0 - time.time()))
@@ -282,8 +444,17 @@ def run(name: str, lang: str, keep: bool) -> bool:
         else:
             print("ok: input method commit -> Electron 22 (text-input v1): 'Tiếng Việt'")
 
+    if name == "perf":
+        sampler.thread.join(timeout=5)
+        expect("[chathub] zalo window", "Zalo stand-in mapped")
+        expect("[chathub] messenger window", "Messenger page mapped")
+        print(perf_report(sampler, log, out, size, scale))
+        missing = [w for w, _, _ in PERF_WINDOWS if w not in json.loads((out / "report.json").read_text())["windows"]]
+        if missing:
+            ok = fail(f"no samples for {missing}")
+
     # Rune writes a frame every 1/fps s; keep the one at each mark, named after it.
-    marks = json.loads(script.read_text())
+    marks = json.loads(script.read_text()) if name != "perf" else []
     for m in marks:
         if m["type"] != "mark" or m["name"] == "99-end":
             continue

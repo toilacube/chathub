@@ -626,8 +626,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "chathub-rune"
-version = "0.1.0"
+name = "chathub"
+version = "0.2.0"
 dependencies = [
  "libc",
  "rune",

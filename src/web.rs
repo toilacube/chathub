@@ -24,7 +24,7 @@ use crate::model::host_of;
 
 /// The page scripts, in order: the shim first, so badge.js and the page see it.
 const SHIM: &str = include_str!("../inject/notify-shim.js");
-const BADGE: &str = include_str!("../../src/inject/badge.js");
+const BADGE: &str = include_str!("../inject/badge.js");
 
 /// Sign-in pages that stay inside a service (as in the model).
 const AUTH_HOSTS: [&str; 3] = [

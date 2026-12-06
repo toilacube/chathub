@@ -1,11 +1,8 @@
 #!/bin/sh
+# Builds target/release/chathub. Rust comes from rust-toolchain.toml (rustup installs it).
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-mkdir -p "$ROOT/build"
-cd "$ROOT/build"
-
-qmake6 "$ROOT/chathub.pro"
-make -j"$(nproc)"
-
-echo "Built $ROOT/build/chathub"
+cd "$ROOT"
+cargo build --release --locked "$@"
+echo "Built $ROOT/target/release/chathub"

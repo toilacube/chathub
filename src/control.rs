@@ -1,4 +1,4 @@
-//! `chathub-rune --start|--stop|--state <app>`: asks the running Chathub to start, turn off or
+//! `chathub --start|--stop|--state <app>`: asks the running Chathub to start, turn off or
 //! report one of its desktop apps, as the Qt app's command (zalo-cli uses it). One line over a
 //! Unix socket next to the Wayland socket: "<verb> <app>\n", answered "ok[ <text>]" or
 //! "error <text>".
@@ -105,7 +105,7 @@ impl Bound {
 /// The client side: sends one command and returns the process exit code.
 pub fn send(socket: &str, args: &[String]) -> i32 {
     if args.len() != 2 {
-        eprintln!("usage: chathub-rune --start|--stop|--state telegram|slack|zalo");
+        eprintln!("usage: chathub --start|--stop|--state telegram|slack|zalo");
         return 2;
     }
     let verb = args[0].trim_start_matches("--");

@@ -1,14 +1,13 @@
 //! Translations. The language is the one Omarchy uses (the first line of
 //! `~/.config/omarchy/language`); only Vietnamese has a catalog, and anything else is English.
-//! The catalog is the Qt app's `src/i18n/vi.json` plus `rune/i18n/vi.json` for strings only this
-//! port has. A string missing from the catalog shows in English.
+//! The catalog is `i18n/vi.json` (English text to Vietnamese). A string missing from it shows in
+//! English.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
-const QT_CATALOG: &str = include_str!("../../src/i18n/vi.json");
-const OWN_CATALOG: &str = include_str!("../i18n/vi.json");
+const CATALOG: &str = include_str!("../i18n/vi.json");
 
 static STRINGS: OnceLock<HashMap<String, String>> = OnceLock::new();
 
@@ -34,18 +33,15 @@ pub fn catalog(language: &str) -> HashMap<String, String> {
         return HashMap::new();
     }
     let mut out = HashMap::new();
-    for text in [QT_CATALOG, OWN_CATALOG] {
-        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(text)
-        {
-            for (k, v) in map {
-                // Plural forms: the "other" form serves every count in Vietnamese.
-                let s = v
-                    .as_str()
-                    .map(str::to_string)
-                    .or_else(|| v["other"].as_str().map(str::to_string));
-                if let Some(s) = s {
-                    out.insert(k, s);
-                }
+    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(CATALOG) {
+        for (k, v) in map {
+            // Plural forms: the "other" form serves every count in Vietnamese.
+            let s = v
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| v["other"].as_str().map(str::to_string));
+            if let Some(s) = s {
+                out.insert(k, s);
             }
         }
     }

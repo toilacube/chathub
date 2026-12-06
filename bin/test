@@ -1,10 +1,27 @@
 #!/bin/sh
+# Unit tests, then the headless UI tests (they never touch the desktop: see docs/testing.md).
+#   bin/test            unit tests and every UI scenario
+#   bin/test unit       unit tests only
+#   bin/test ui NAME..  the release build and the UI scenarios named (smoke by default)
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-mkdir -p "$ROOT/build/tests"
-cd "$ROOT/build/tests"
+cd "$ROOT"
+export DBUS_SESSION_BUS_ADDRESS=disabled:
 
-qmake6 "$ROOT/tests/chathub_tests.pro"
-make -j"$(nproc)"
-QT_QPA_PLATFORM=offscreen ./chathub_tests
+what="${1:-all}"
+[ $# -gt 0 ] && shift
+
+if [ "$what" = all ] || [ "$what" = unit ]; then
+    cargo test --locked
+fi
+if [ "$what" = all ] || [ "$what" = ui ]; then
+    cargo build --release --locked
+    if [ "$what" = all ]; then
+        python3 -I tests/ui/run.py smoke sleep fit input ime-v1
+        python3 -I tests/ui/run.py smoke --lang vi
+    else
+        [ $# -gt 0 ] || set -- smoke
+        python3 -I tests/ui/run.py "$@"
+    fi
+fi
