@@ -32,7 +32,10 @@ How the pieces fit: [docs/architecture.md](docs/architecture.md).
   (text-input v3, and v1 for Zalo's Electron 22).
 - Clipboard shared with the desktop both ways, text and images.
 - Sleep for rarely used services. Turn a service off. Do not disturb.
-  Light/dark mode. Zoom per web service. English and Vietnamese UI.
+  Light, dark or follow the desktop, for Chathub and every chat in it (web
+  pages, and Telegram, Slack and Zalo while their own theme follows the
+  system), even when it differs from the desktop. Zoom per web service.
+  English and Vietnamese UI.
 - `chathub --start|--stop|--state telegram|slack|zalo` for scripts.
 - [zalo-cli](#zalo-cli): Zalo from the terminal and from Claude Code, through
   the Zalo in Chathub, set up from Settings.
@@ -78,6 +81,7 @@ zalo-cli watch                   # new messages as they come
 | Unit tests | ✅ | ✅ |
 | Headless UI scenarios: smoke (en, vi), sleep, fit, input, ime-v1 | ✅ | ✅ (Chromium snap) |
 | Settings → Zalo CLI (headless `zalo` scenario, stand-in zalo-linux and `claude`) | ✅ | not tested |
+| Light/dark different from the desktop (headless `appearance` scenario; real Telegram and X switching live, headless) | ✅ | not tested |
 | Telegram, Slack, Zalo inside the window | ✅ daily use | ✅ Telegram and Slack snaps, first screen |
 | Web services, badges, notifications, links, downloads | ✅ daily use | ✅ headless |
 | Vietnamese input (fcitx5) | ✅ daily use | ✅ headless (simulated input method) |

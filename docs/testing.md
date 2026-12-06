@@ -41,25 +41,30 @@ Everything around Chathub is a stand-in:
 - **Settings, downloads, profiles**: in a temp directory;
   `CHATHUB_DESKTOP=log` logs notifications and links instead of showing them;
   D-Bus is disabled.
+- **Session bus** (`appearance` only): a private `dbus-daemon` in the temp
+  directory with `tests/ui/fake_portal.py` as xdg-desktop-portal's Settings,
+  and `tests/ui/fake_bus_app.py` in the Telegram stand-in's terminal, reading
+  the color scheme through Chathub's proxy as the real apps do.
 
 After the run the harness checks the log, the saved settings, the files the
 stand-ins wrote, and that no process is left behind.
 
 | Scenario | What it covers |
 | --- | --- |
-| `smoke` | Start, a web service, a badge from `setAppBadge`, a notification, an external link, a download, split view and dragging the divider, the context menu, open beside, a crashing app (exit code and stderr shown), settings, help, light mode, `Ctrl+1`, typing into an app, and `chathub --state/--stop/--start` from another process |
+| `smoke` | Start, a web service, a badge from `setAppBadge`, a notification, an external link, a download, split view and dragging the divider, the context menu, open beside, a crashing app (exit code and stderr shown), settings, help, `Ctrl+Shift+L` to light (`appearance=light`), `Ctrl+1`, typing into an app, and `chathub --state/--stop/--start` from another process |
 | `smoke --lang vi` | The same in Vietnamese |
 | `sleep` | Two web services falling asleep after 3 s out of sight, waking one by clicking it, do not disturb |
 | `fit` | A zoomed web page fits its pane on a 2560×1440 monitor at 1.25× |
 | `input` | Copy in an app → desktop clipboard; copy on the desktop → `Ctrl+Shift+V` in foot and `Ctrl+V` in a web page; Vietnamese from the input method into foot and into a web page (preedit, then commit); an app that copied restarts and its copy still pastes |
 | `ime-v1` | Vietnamese into an Electron 22 window over text-input v1, as Zalo gets it |
 | `zalo` | Settings → Zalo CLI: installs zalo-cli and zalo-mcp, links the skills into two Claude Code config dirs, adds the MCP server to both through a stand-in `claude`, copies the example commands to the fake clipboard. Chathub runs with a home of the test's own (a stand-in Zalo for Linux install in it) and a `PATH` without your zalo-cli and claude |
+| `appearance` | Settings → Appearance. System follows the fake portal from dark to light; Dark holds while the desktop flips twice; System again follows it. Checks Chathub's look, the test page's `prefers-color-scheme`, and what the desktop app on Chathub's bus hears (`SettingChanged` from the portal's name, `ReadOne`, `ReadAll`): the desktop's change, Chathub's dark, nothing of the two flips, the desktop again. Skipped without `dbus-daemon` or PyGObject (`python3-gi`) |
 | `perf` | CPU and memory per phase, startup times, frame times ([performance.md](performance.md)) |
 
 ```sh
 cargo build --release
 python3 -I tests/ui/run.py smoke [--lang vi] [--keep]
-python3 -I tests/ui/run.py sleep fit input ime-v1 zalo
+python3 -I tests/ui/run.py sleep fit input ime-v1 zalo appearance
 CHATHUB_TEST_SIZE=2048x1152 CHATHUB_TEST_SCALE=1.25 CHATHUB_PERF_FPS=60 python3 -I tests/ui/run.py perf
 ```
 
@@ -73,7 +78,7 @@ start Zalo): it stages a copy whose `resources/app` is the small test app in
 
 ## Ubuntu 24.04
 
-Every scenario also passes on Ubuntu 24.04 (a VM without a GPU: Vulkan on
+Every scenario but `appearance` (not run there yet) also passes on Ubuntu 24.04 (a VM without a GPU: Vulkan on
 llvmpipe from `mesa-vulkan-drivers`) with Chromium from its snap and Electron
 22 from electron's releases. The apt packages:
 

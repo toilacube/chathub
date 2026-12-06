@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+pub use crate::appearance::Choice;
 use crate::ini::Ini;
 
 /// Sign-in pages a service may send its login through. They stay inside the service so "Sign
@@ -215,7 +216,7 @@ pub struct Model {
     split: Option<(usize, usize)>,
     split_ratio: f64,
     dnd: bool,
-    light: bool,
+    appearance: Choice,
     hibernate_after_ms: i64,
     clock: Box<dyn Fn() -> i64>,
 }
@@ -262,7 +263,15 @@ impl Model {
             split: None,
             split_ratio: 0.5,
             dnd: ini.bool("doNotDisturb", false),
-            light: ini.bool("lightMode", false),
+            // Before the choice of three there was only `lightMode`: on it was a choice, off was
+            // the default, which now follows the desktop.
+            appearance: ini.get("appearance").and_then(Choice::parse).unwrap_or(
+                if ini.bool("lightMode", false) {
+                    Choice::Light
+                } else {
+                    Choice::System
+                },
+            ),
             hibernate_after_ms: 15 * 60 * 1000,
             clock,
             ini,
@@ -309,8 +318,8 @@ impl Model {
     pub fn do_not_disturb(&self) -> bool {
         self.dnd
     }
-    pub fn light_mode(&self) -> bool {
-        self.light
+    pub fn appearance(&self) -> Choice {
+        self.appearance
     }
     pub fn hibernate_minutes(&self) -> i64 {
         self.hibernate_after_ms / 60_000
@@ -370,9 +379,9 @@ impl Model {
         self.ini.set("doNotDisturb", on);
     }
 
-    pub fn set_light_mode(&mut self, on: bool) {
-        self.light = on;
-        self.ini.set("lightMode", on);
+    pub fn set_appearance(&mut self, c: Choice) {
+        self.appearance = c;
+        self.ini.set("appearance", c.key());
     }
 
     pub fn set_enabled(&mut self, row: usize, on: bool) {
@@ -779,8 +788,8 @@ mod tests {
             m.set_hibernate(m.index_of("whatsapp").unwrap(), true);
             m.set_zoom(slack, 1.2);
             m.set_current(m.index_of("telegram").unwrap());
-            assert!(!m.light_mode());
-            m.set_light_mode(true);
+            assert_eq!(m.appearance(), Choice::System);
+            m.set_appearance(Choice::Dark);
         }
         let m = Model::new(Some(&path));
         let at = |id: &str| m.service(m.index_of(id).unwrap());
@@ -790,7 +799,19 @@ mod tests {
         assert!(at("whatsapp").hibernate);
         assert_eq!(at("slack").zoom, 1.2);
         assert_eq!(m.current(), m.index_of("telegram").unwrap());
-        assert!(m.light_mode());
+        assert_eq!(m.appearance(), Choice::Dark);
+    }
+
+    #[test]
+    fn reads_the_old_light_mode_switch() {
+        let path = temp();
+        std::fs::write(&path, "lightMode=true\n").unwrap();
+        assert_eq!(Model::new(Some(&path)).appearance(), Choice::Light);
+        std::fs::write(&path, "lightMode=false\n").unwrap();
+        assert_eq!(Model::new(Some(&path)).appearance(), Choice::System);
+        // The new key wins once it is there.
+        std::fs::write(&path, "lightMode=true\nappearance=dark\n").unwrap();
+        assert_eq!(Model::new(Some(&path)).appearance(), Choice::Dark);
     }
 
     #[test]

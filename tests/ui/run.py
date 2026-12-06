@@ -18,6 +18,9 @@ Then checks the log, the saved settings, the screenshots, and that no process is
   python3 -I tests/ui/run.py ime-v1    input method into Electron 22 (Zalo's text-input v1)
   python3 -I tests/ui/run.py zalo      Settings' Zalo CLI card installs zalo-cli, the skills and
                                        the MCP server into a home of the test's own
+  python3 -I tests/ui/run.py appearance  System / Light / Dark: Chathub, the web pages and a
+                                       desktop app on a private bus with a fake portal whose
+                                       color scheme flips mid-run (needs dbus-daemon, python3-gi)
   python3 -I tests/ui/run.py perf      CPU and memory per phase, startup times, frame times;
                                        CHATHUB_TEST_SIZE=WxH (logical), CHATHUB_TEST_SCALE,
                                        CHATHUB_PERF_FPS (2 by default; 60 for a monitor's pace).
@@ -142,6 +145,56 @@ def zalo_home(tmp: Path, env: dict) -> str | None:
         env.pop(k, None)
     env["PATH"] = ":".join([str(tmp / "bin")] + [d for d in dirs if d])
     return None
+
+
+BUS_CONFIG = """<busconfig>
+  <type>session</type>
+  <listen>unix:path={socket}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"""
+
+
+def private_desktop(tmp: Path, env: dict):
+    """A session bus of the test's own (no service activation) with a fake portal on it whose
+    color scheme starts dark; the Telegram stand-in reads the scheme through Chathub's proxy.
+    Returns (processes, portal) or why the scenario cannot run."""
+    try:
+        import gi  # noqa: F401  (the fake portal and app run on PyGObject)
+    except ImportError:
+        return "no PyGObject (python3-gi)"
+    if not shutil.which("dbus-daemon"):
+        return "no dbus-daemon"
+    socket = tmp / "bus"
+    conf = tmp / "bus.conf"
+    conf.write_text(BUS_CONFIG.format(socket=socket))
+    daemon = subprocess.Popen(["dbus-daemon", f"--config-file={conf}", "--nofork", "--nopidfile"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(100):
+        if socket.exists():
+            break
+        time.sleep(0.05)
+    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={socket}"
+    ready = tmp / "portal-ready"
+    portal = subprocess.Popen([sys.executable, "-I", str(HERE / "fake_portal.py"), str(ready), "1"],
+                              env=env, stdout=open(tmp / "portal.log", "wb"), stderr=subprocess.STDOUT)
+    for _ in range(100):
+        if ready.exists():
+            break
+        time.sleep(0.05)
+    else:
+        portal.kill()
+        daemon.kill()
+        return "the fake portal did not start: " + (tmp / "portal.log").read_text(errors="replace")
+    env["CHATHUB_APP_TELEGRAM"] = (
+        f'{tmp}/bin/fake-telegram -T "Telegram (2)" {sys.executable} -I {HERE / "fake_bus_app.py"} {tmp / "telegram-bus"}'
+    )
+    return [portal, daemon], portal
 
 
 CLK_TCK = os.sysconf("SC_CLK_TCK")
@@ -391,6 +444,16 @@ def run(name: str, lang: str, keep: bool) -> bool:
             print(f"SKIP: {why}: the scenario needs a PATH without the real tools")
             shutil.rmtree(tmp, ignore_errors=True)
             return True
+    desktop = []
+    if name == "appearance":
+        got = private_desktop(tmp, env)
+        if isinstance(got, str):
+            print(f"SKIP: {got}")
+            shutil.rmtree(tmp, ignore_errors=True)
+            return True
+        desktop, portal = got
+        env["CHATHUB_DEBUG"] = "1"  # the page's log lines ("[web] messenger: scheme ...")
+        (tmp / "settings.ini").write_text("[General]\ncurrent=messenger\nappearance=system\n")
     scale, size = "1", "1200x800"
     if name == "fit":
         # A 2560x1440 monitor at 1.25x and a zoomed web service: the page still fits its pane.
@@ -430,11 +493,24 @@ def run(name: str, lang: str, keep: bool) -> bool:
             r = subprocess.run([str(BIN), cmd, "zalo"], env=env, capture_output=True, timeout=30)
             commands.append((cmd, r.returncode, r.stdout.decode().strip(), r.stderr.decode().strip()))
             print(f"[ui] chathub-rune {cmd} zalo -> {r.returncode} {r.stdout.decode().strip()!r}")
+    if name == "appearance":
+        # The desktop turns light while Chathub follows it, then flips twice while Chathub is
+        # set to dark: the apps must not hear those.
+        import signal
+        for at, sig in [(8.0, signal.SIGUSR2), (15.5, signal.SIGUSR1), (16.5, signal.SIGUSR2)]:
+            time.sleep(max(0.0, start + at - time.time()))
+            portal.send_signal(sig)
     try:
         proc.wait(timeout=240)
     except subprocess.TimeoutExpired:
         proc.kill()
     logfile.close()
+    for p in desktop:
+        p.terminate()
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            p.kill()
     log = (out / "log.txt").read_text(errors="replace")
     print(f"[ui] exit {proc.returncode} after {time.time() - start:.1f}s, log in {out / 'log.txt'}")
     time.sleep(1.0)
@@ -480,7 +556,7 @@ def run(name: str, lang: str, keep: bool) -> bool:
         else:
             print("ok: file downloaded")
         # doNotDisturb: a click in the middle of its line in Settings, not on the switch.
-        for key in ["lightMode=true", "splitRatio=0.3", "current=zalo", "doNotDisturb=true"]:
+        for key in ["appearance=light", "splitRatio=0.3", "current=zalo", "doNotDisturb=true"]:
             if key not in settings:
                 ok = fail(f"settings lack {key!r}:\n{settings}")
             else:
@@ -497,6 +573,31 @@ def run(name: str, lang: str, keep: bool) -> bool:
         expect("[chathub] x asleep", "X fell asleep")
         expect("want native=[\"zalo\", \"slack\", \"telegram\"] web=[\"messenger\"]", "asleep services stopped")
         expect("[chathub] whatsapp window", "WhatsApp woke up when opened")
+    if name == "appearance":
+        def in_order(prefix, want, why):
+            nonlocal ok
+            got = [line.split(prefix, 1)[1].strip() for line in log.splitlines() if prefix in line]
+            # Repeats of the same look (a page loaded again) are fine; the order of changes is not.
+            changes = [g for i, g in enumerate(got) if i == 0 or g != got[i - 1]]
+            if changes != want:
+                ok = fail(f"{why}: {changes}, not {want}")
+            else:
+                print(f"ok: {why}: {' -> '.join(want)}")
+        in_order("[chathub] appearance ", ["dark (system)", "light (system)", "dark (dark)", "light (system)"],
+                 "Chathub follows the desktop, then the choice, then the desktop again")
+        in_order("messenger: scheme ", ["dark", "light", "dark", "light"],
+                 "the web page's prefers-color-scheme follows Chathub")
+        heard = (tmp / "telegram-bus").read_text().splitlines() if (tmp / "telegram-bus").exists() else []
+        want = ["start 1 all 1", "changed 2 read 2 all 2", "changed 1 read 1 all 1", "changed 2 read 2 all 2"]
+        if heard != want:
+            ok = fail(f"the desktop app on Chathub's bus heard {heard}, not {want}")
+        else:
+            print("ok: the desktop app heard the desktop, then Chathub's dark (not the desktop's flips), "
+                  "then the desktop again; ReadOne and ReadAll agree each time")
+        if "appearance=system" not in settings:
+            ok = fail(f"settings lack appearance=system:\n{settings}")
+        else:
+            print("ok: settings saved appearance=system")
     if name == "input":
         expect("[clipboard] desktop copy: text/plain;charset=utf-8", "the desktop's copy offered to the apps")
         expect("[clipboard] app copy: text/plain;charset=utf-8", "the app's copy taken for the desktop")

@@ -8,6 +8,7 @@ use rune::{
     col, el, icon, row, text,
 };
 
+use crate::appearance::Choice;
 use crate::i18n::{tr, trf};
 use crate::layout::{self, DIVIDER};
 use crate::status::{self, pane_status};
@@ -109,7 +110,7 @@ lucide!(
 );
 
 pub fn view(s: &Hub, _cx: &mut Cx<Hub>) -> El {
-    let p = palette(s.model.light_mode(), &s.accent);
+    let p = palette(!s.dark(), &s.accent);
     let mut root = el().w_full().h_full().fill(p.window).child(
         row()
             .w_full()
@@ -144,7 +145,7 @@ fn sidebar(s: &Hub, p: &Palette) -> El {
             service_button(s, p, row, current, beside, svc)
         });
     let dnd = s.model.do_not_disturb();
-    let light = s.model.light_mode();
+    let light = !s.dark();
     let split_tip = if split.is_some() {
         tr("Close split view (Ctrl+\\)")
     } else {
@@ -679,6 +680,68 @@ fn setting_row(
         .child(switch_look(p, on))
 }
 
+/// Light or dark for Chathub and every chat in it: the desktop's, or one of its own.
+fn appearance_row(p: &Palette, chosen: Choice) -> El {
+    let option = |c: Choice| {
+        let label = match c {
+            Choice::System => tr("System"),
+            Choice::Light => tr("Light"),
+            Choice::Dark => tr("Dark"),
+        };
+        let on = c == chosen;
+        let b = el()
+            .key(format!("set-appearance-{}", c.key()))
+            .role("radio")
+            .label(label.clone())
+            .checked(on)
+            .h(26.0)
+            .px(12.0)
+            .radius(7.0)
+            .center()
+            .on_press(move |s: &mut Hub| s.set_appearance(c))
+            .child(
+                text(label)
+                    .font(type_::LABEL)
+                    .color(if on { p.on_accent } else { p.text }),
+            );
+        if on {
+            b.fill(p.accent)
+        } else {
+            b.hover_fill(p.border)
+        }
+    };
+    row()
+        .key("set-appearance")
+        .w_full()
+        .px(16.0)
+        .py(10.0)
+        .gap(16.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .gap(2.0)
+                .child(text(tr("Appearance")).font(ROW_TITLE).color(p.text))
+                .child(
+                    text(tr("For Chathub and every chat in it. Telegram, Slack and Zalo follow it when their own theme is set to follow the system."))
+                        .font(CAPTION)
+                        .color(p.text_dim)
+                        .wrap(),
+                ),
+        )
+        .child(
+            row()
+                .role("radiogroup")
+                .label(tr("Appearance"))
+                .gap(2.0)
+                .px(2.0)
+                .py(2.0)
+                .radius(9.0)
+                .fill(p.surface_active)
+                .children(Choice::ALL.map(option)),
+        )
+}
+
 /// The services table's columns after the name: On, Notifications, Sound, Sleep, Zoom.
 const COLUMNS: [f32; 5] = [56.0, 92.0, 76.0, 76.0, 116.0];
 
@@ -717,14 +780,7 @@ fn settings(s: &Hub, p: &Palette) -> El {
                 s.model.do_not_disturb(),
                 |s: &mut Hub, _| s.toggle_dnd(),
             ),
-            setting_row(
-                p,
-                "set-light",
-                tr("Light mode"),
-                tr("A light window instead of a dark one"),
-                s.model.light_mode(),
-                |s: &mut Hub, _| s.toggle_light(),
-            ),
+            appearance_row(p, s.model.appearance()),
         ],
     );
 

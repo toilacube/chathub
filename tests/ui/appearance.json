@@ -1,0 +1,21 @@
+[
+  {"t": 7.0, "type": "mark", "name": "01-system-dark"},
+  {"t": 10.0, "type": "mark", "name": "02-system-light"},
+  {"t": 10.5, "type": "click", "x": 32, "y": 768},
+  {"t": 12.0, "type": "mark", "name": "03-settings-system"},
+  {"t": 12.5, "type": "click", "key": "set-appearance-dark"},
+  {"t": 14.0, "type": "mark", "name": "04-settings-dark"},
+  {"t": 14.5, "type": "click", "x": 940, "y": 56},
+  {"t": 18.0, "type": "mark", "name": "05-dark-while-desktop-flips"},
+  {"t": 18.5, "type": "key", "name": "3", "ctrl": true},
+  {"t": 21.0, "type": "mark", "name": "06-telegram-heard-dark"},
+  {"t": 21.5, "type": "click", "x": 32, "y": 768},
+  {"t": 22.5, "type": "click", "key": "set-appearance-system"},
+  {"t": 24.0, "type": "mark", "name": "07-settings-system-again"},
+  {"t": 24.5, "type": "click", "x": 940, "y": 56},
+  {"t": 26.0, "type": "mark", "name": "08-telegram-heard-light"},
+  {"t": 26.5, "type": "key", "name": "4", "ctrl": true},
+  {"t": 29.0, "type": "mark", "name": "09-messenger-light"},
+  {"t": 29.5, "type": "key", "name": "q", "ctrl": true},
+  {"t": 35.0, "type": "mark", "name": "99-end"}
+]
