@@ -22,6 +22,7 @@ Then checks the log, the saved settings, the screenshots, and that no process is
                                        Writes shots/perf-<size>-<scale>-<fps>/report.{md,json}.
 """
 
+import configparser
 import json
 import os
 import shutil
@@ -403,13 +404,16 @@ def run(name: str, lang: str, keep: bool) -> bool:
             ok = fail("the download is not in the downloads folder")
         else:
             print("ok: file downloaded")
-        for key in ["lightMode=true", "splitRatio=0.3", "current=zalo"]:
+        # doNotDisturb: a click in the middle of its line in Settings, not on the switch.
+        for key in ["lightMode=true", "splitRatio=0.3", "current=zalo", "doNotDisturb=true"]:
             if key not in settings:
                 ok = fail(f"settings lack {key!r}:\n{settings}")
             else:
                 print(f"ok: settings saved {key}")
         # The click on Telegram's Notifications switch in Settings.
-        if "[telegram]\nnotifications=false" not in settings:
+        ini = configparser.ConfigParser(interpolation=None)
+        ini.read_string(settings)
+        if ini.get("telegram", "notifications", fallback=None) != "false":
             ok = fail(f"the Settings switch did not turn Telegram's notifications off:\n{settings}")
         else:
             print("ok: a switch in Settings saved telegram notifications=false")

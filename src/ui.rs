@@ -594,22 +594,35 @@ fn overlay_frame(p: &Palette, key: &str, title: String, w: f32, body: El) -> El 
         )
 }
 
-/// A switch: the track takes the accent colour when on.
-fn switch(p: &Palette, key: String, on: bool, f: impl Fn(&mut Hub, bool) + 'static) -> El {
+/// How a switch looks: the track takes the accent colour when on.
+fn switch_look(p: &Palette, on: bool) -> El {
     let knob = el()
         .absolute(if on { 20.0 } else { 2.0 }, 2.0)
         .size(18.0, 18.0)
         .radius(9.0)
         .fill(if on { p.on_accent } else { p.knob })
         .shadow(1.0, 3.0, c("#000000").alpha(0.25));
-    el().key(key)
-        .w(40.0)
+    el().w(40.0)
         .h(22.0)
         .radius(11.0)
         .fill(if on { p.accent } else { p.track })
+        .child(knob)
+}
+
+/// A switch on its own; `label` is its name for assistive technology.
+fn switch(
+    p: &Palette,
+    key: String,
+    label: String,
+    on: bool,
+    f: impl Fn(&mut Hub, bool) + 'static,
+) -> El {
+    switch_look(p, on)
+        .key(key)
+        .role("switch")
+        .label(label)
         .checked(on)
         .on_press(move |s: &mut Hub| f(s, !on))
-        .child(knob)
 }
 
 fn rule(p: &Palette) -> El {
@@ -641,7 +654,8 @@ fn card(p: &Palette, key: &str, rows: Vec<El>) -> El {
         .children(children)
 }
 
-/// A line of the general card: what it is and what it does, its switch at the right.
+/// A line of the general card: what it is and what it does, its switch at the right. The
+/// whole line is the switch.
 fn setting_row(
     p: &Palette,
     key: &str,
@@ -651,6 +665,11 @@ fn setting_row(
     f: impl Fn(&mut Hub, bool) + 'static,
 ) -> El {
     row()
+        .key(key.to_string())
+        .role("switch")
+        .label(title.clone())
+        .checked(on)
+        .on_press(move |s: &mut Hub| f(s, !on))
         .w_full()
         .px(16.0)
         .py(10.0)
@@ -663,7 +682,7 @@ fn setting_row(
                 .child(text(title).font(ROW_TITLE).color(p.text))
                 .child(text(detail).font(CAPTION).color(p.text_dim).wrap()),
         )
-        .child(switch(p, key.to_string(), on, f))
+        .child(switch_look(p, on))
 }
 
 /// The services table's columns after the name: On, Notifications, Sound, Sleep, Zoom.
@@ -764,6 +783,7 @@ fn settings(s: &Hub, p: &Palette) -> El {
                     .child(text(kind).font(CAPTION).color(p.text_dim)),
             );
         let only_on = |el: El| on.then_some(el);
+        let named = |column: &str| format!("{} {}", svc.spec.name, tr(column));
         rows.push(
             row()
                 .key(format!("set-{id}"))
@@ -777,6 +797,7 @@ fn settings(s: &Hub, p: &Palette) -> El {
                     Some(switch(
                         p,
                         format!("set-{id}-on"),
+                        named("On"),
                         on,
                         move |s: &mut Hub, v| s.set_enabled(r, v),
                     )),
@@ -786,6 +807,7 @@ fn settings(s: &Hub, p: &Palette) -> El {
                     only_on(switch(
                         p,
                         format!("set-{id}-notify"),
+                        named("Notifications"),
                         svc.notifications,
                         move |s: &mut Hub, v| s.model.set_notifications(r, v),
                     )),
@@ -795,6 +817,7 @@ fn settings(s: &Hub, p: &Palette) -> El {
                     only_on(switch(
                         p,
                         format!("set-{id}-sound"),
+                        named("Sound"),
                         svc.sound,
                         move |s: &mut Hub, v| s.model.set_sound(r, v),
                     )),
@@ -804,6 +827,7 @@ fn settings(s: &Hub, p: &Palette) -> El {
                     only_on(switch(
                         p,
                         format!("set-{id}-sleep"),
+                        named("Sleep"),
                         svc.hibernate,
                         move |s: &mut Hub, v| {
                             s.model.set_hibernate(r, v);
@@ -842,7 +866,9 @@ fn settings(s: &Hub, p: &Palette) -> El {
         .child(section_title(p, tr("Services")))
         .child(services)
         .child(note);
-    overlay_frame(p, "settings", tr("Settings"), 760.0, body)
+    // Narrower than the window, so a half-screen window still shows its sides.
+    let w = 760f32.min(s.size.0 as f32 - 32.0);
+    overlay_frame(p, "settings", tr("Settings"), w, body)
 }
 
 fn zoom_control(p: &Palette, r: usize, zoom: f64) -> El {
