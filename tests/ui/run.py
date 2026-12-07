@@ -786,8 +786,12 @@ def run(name: str, lang: str, keep: bool) -> bool:
         else:
             print("ok: the page's notification reached the inbox")
     if name == "inbox":
+        # The feed as `chathub --inbox --json` printed it while Chathub ran, before the Settings
+        # switch turned Zalo off.
+        rc, text, _ = inbox_cli.get("json", (None, "", ""))
+        running = [json.loads(l) for l in text.splitlines()] if rc == 0 else []
         got = sorted((m["service"], m["adapter"], m["chat"], m["sender"] or "", m["text"], m["outgoing"])
-                     for m in feed)
+                     for m in running)
         want = sorted([
             ("zalo", "zalo-cli", "Gia đình", "Hà", "Tối nay về ăn cơm nhé", False),
             ("zalo", "zalo-cli", "Gia đình", "", "Dạ", True),
@@ -824,11 +828,11 @@ def run(name: str, lang: str, keep: bool) -> bool:
             ok = fail(f"chathub --inbox printed: {inbox_cli.get('text')}")
         else:
             print("ok: chathub --inbox lists the five messages")
-        rc, text, _ = inbox_cli.get("json", (None, "", ""))
-        if rc != 0 or [json.loads(l)["service"] for l in text.splitlines()] != [m["service"] for m in feed]:
-            ok = fail(f"chathub --inbox --json printed: {inbox_cli.get('json')}")
+        # Zalo turned off in Settings: its messages left the feed, the others stayed.
+        if [m["key"] for m in feed] != [m["key"] for m in running if m["service"] != "zalo"]:
+            ok = fail(f"turning Zalo off did not leave the others only: {[m['key'] for m in feed]}")
         else:
-            print("ok: chathub --inbox --json prints the feed")
+            print("ok: turning Zalo off in Settings took its messages out of the feed")
         rc, text, _ = inbox_cli.get("zalo", (None, "", ""))
         if rc != 0 or len(text.splitlines()) != 2:
             ok = fail(f"chathub --inbox zalo printed: {inbox_cli.get('zalo')}")

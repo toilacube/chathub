@@ -25,7 +25,7 @@ pub mod dbus;
 pub mod zalo;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -50,8 +50,13 @@ pub struct Chat {
 pub enum Open {
     /// Show the service.
     Service,
-    /// Show the service and click the page's notification (the page opens its chat).
-    WebNotification { session: String, index: u64 },
+    /// Show the service and click the page's notification (the page opens its chat): the
+    /// `index`th of the page's load `page` (notify-shim.js), in the CDP `session`.
+    WebNotification {
+        session: String,
+        page: String,
+        index: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,10 +147,10 @@ impl Adapter for WebNotify {
 
 /// A page notification as an inbox message: the title names the chat (Messenger, WhatsApp and X
 /// all put the person or group there), the body is the preview.
+/// `note`: the CDP session, the page's load and the notification's index in it.
 pub fn web_message(
     service: &str,
-    session: &str,
-    index: u64,
+    (session, page, index): (&str, &str, u64),
     title: &str,
     body: &str,
     at_ms: i64,
@@ -153,7 +158,8 @@ pub fn web_message(
     Message {
         service: service.to_string(),
         adapter: "web-notify",
-        key: format!("{session}/{index}"),
+        // A reload keeps the session and counts from 0 again: the load tells them apart.
+        key: format!("{session}/{page}/{index}"),
         at_ms,
         chat: Chat {
             id: None,
@@ -164,6 +170,7 @@ pub fn web_message(
         outgoing: false,
         open: Open::WebNotification {
             session: session.to_string(),
+            page: page.to_string(),
             index,
         },
     }
@@ -226,17 +233,33 @@ impl Inbox {
         self.write_status();
     }
 
+    /// Stops every adapter. The feed stays for the next run; the state goes, so
+    /// `chathub --inbox --status` does not say a stopped adapter still watches.
     pub fn stop(&mut self) {
         for e in &mut self.entries {
             e.adapter.stop();
         }
+        if let Some(path) = &self.status {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
+    /// A muted service's messages leave the list and the feed, and new ones are not kept.
     pub fn set_muted(&mut self, service: &str, muted: bool) {
-        if muted {
-            self.muted.insert(service.to_string());
-        } else {
+        if !muted {
             self.muted.remove(service);
+            return;
+        }
+        self.muted.insert(service.to_string());
+        let before = self.messages.len();
+        self.messages.retain(|m| m.service != service);
+        if self.messages.len() != before {
+            self.seen = self
+                .messages
+                .iter()
+                .map(|m| (m.adapter, m.key.clone()))
+                .collect();
+            self.rewrite_feed();
         }
     }
 
@@ -323,6 +346,11 @@ impl Inbox {
                     let old = self.messages.pop_front().unwrap();
                     self.seen.remove(&(old.adapter, old.key));
                 }
+                // The file is trimmed back to what is in memory once it has grown to four
+                // times that.
+                if self.feed_lines > KEEP * 4 {
+                    self.rewrite_feed();
+                }
                 true
             }
         }
@@ -335,22 +363,23 @@ impl Inbox {
             let _ = writeln!(f, "{line}");
         }
         self.feed_lines += 1;
-        // Trimmed to what is in memory once it has grown to four times that.
-        if self.feed_lines > KEEP * 4 {
-            let all: String = self
-                .messages
-                .iter()
-                .chain(std::iter::once(m))
-                .map(|m| to_json(m).to_string() + "\n")
-                .collect();
-            let tmp = path.with_extension("tmp");
-            if create_private(&tmp, true)
-                .and_then(|mut f| f.write_all(all.as_bytes()))
-                .and_then(|_| std::fs::rename(&tmp, path))
-                .is_ok()
-            {
-                self.feed_lines = self.messages.len() + 1;
-            }
+    }
+
+    /// The feed, written again from what is in memory.
+    fn rewrite_feed(&mut self) {
+        let Some(path) = &self.feed else { return };
+        let all: String = self
+            .messages
+            .iter()
+            .map(|m| to_json(m).to_string() + "\n")
+            .collect();
+        let tmp = path.with_extension("jsonl.tmp");
+        if create_private(&tmp, true)
+            .and_then(|mut f| f.write_all(all.as_bytes()))
+            .and_then(|_| std::fs::rename(&tmp, path))
+            .is_ok()
+        {
+            self.feed_lines = self.messages.len();
         }
     }
 
@@ -406,7 +435,7 @@ impl Inbox {
         let owners: HashMap<&str, Option<&str>> =
             services.into_iter().map(|s| (s, self.owner(s))).collect();
         let body = json!({ "adapters": adapters, "owners": owners }).to_string();
-        let tmp = path.with_extension("tmp");
+        let tmp = path.with_extension("json.tmp");
         if create_private(&tmp, true)
             .and_then(|mut f| f.write_all(body.as_bytes()))
             .is_ok()
@@ -449,8 +478,13 @@ pub fn to_json(m: &Message) -> Value {
         "text": m.text,
         "outgoing": m.outgoing,
     });
-    if let Open::WebNotification { session, index } = &m.open {
-        v["open"] = json!({ "session": session, "index": index });
+    if let Open::WebNotification {
+        session,
+        page,
+        index,
+    } = &m.open
+    {
+        v["open"] = json!({ "session": session, "page": page, "index": index });
     }
     v
 }
@@ -558,21 +592,30 @@ impl Watcher {
                                 }
                             });
                     }
+                    // Only the last line of stderr is kept: it says why the helper stopped.
                     let err = Arc::new(Mutex::new(String::new()));
-                    if let Some(mut stderr) = child.stderr.take() {
+                    if let Some(stderr) = child.stderr.take() {
                         let err = err.clone();
                         let _ = std::thread::Builder::new()
                             .name(format!("inbox-{adapter}-stderr"))
                             .spawn(move || {
-                                let mut s = String::new();
-                                let _ = stderr.read_to_string(&mut s);
-                                *err.lock().unwrap() = s;
+                                for l in BufReader::new(stderr).lines() {
+                                    let Ok(l) = l else { break };
+                                    if !l.trim().is_empty() {
+                                        *err.lock().unwrap() = l;
+                                    }
+                                }
                             });
                     }
                     if let Some(out) = child.stdout.take() {
                         for l in BufReader::new(out).lines() {
                             let Ok(l) = l else { break };
-                            line(&l, &sink);
+                            // A line the adapter cannot read must not end the watch with the
+                            // helper still running and the adapter still counted as up.
+                            let read = std::panic::AssertUnwindSafe(|| line(&l, &sink));
+                            if std::panic::catch_unwind(read).is_err() {
+                                eprintln!("[inbox] {adapter}: could not read a line, skipped");
+                            }
                         }
                     }
                     let status = child.wait();
@@ -583,15 +626,7 @@ impl Watcher {
                     }
                     // Give the stderr reader a moment to finish.
                     std::thread::sleep(Duration::from_millis(50));
-                    let tail = err
-                        .lock()
-                        .unwrap()
-                        .lines()
-                        .rev()
-                        .find(|l| !l.trim().is_empty())
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string();
+                    let tail = err.lock().unwrap().trim().to_string();
                     let detail = match (tail.is_empty(), status) {
                         (false, _) => tail,
                         (true, Ok(s)) => format!("exited ({s})"),
@@ -660,7 +695,8 @@ pub fn parse_iso_ms(s: &str) -> Option<i64> {
     let offset_min = match rest {
         "" | "Z" => 0,
         o if o.len() == 6 && (o.starts_with('+') || o.starts_with('-')) => {
-            let v = o[1..3].parse::<i64>().ok()? * 60 + o[4..6].parse::<i64>().ok()?;
+            let part = |r: std::ops::Range<usize>| o.get(r)?.parse::<i64>().ok();
+            let v = part(1..3)? * 60 + part(4..6)?;
             if o.starts_with('-') { -v } else { v }
         }
         _ => return None,
@@ -833,7 +869,21 @@ mod tests {
         inbox.accept(health("zalo-cli", true));
         inbox.accept(health("web-notify", true));
         inbox.accept(msg("zalo-cli", "zalo", "1"));
-        inbox.accept(Event::Message(web_message("x", "S", 3, "Bình", "hi", 5)));
+        inbox.accept(Event::Message(web_message(
+            "x",
+            ("S", "p1", 3),
+            "Bình",
+            "hi",
+            5,
+        )));
+        // The page reloaded: its notes count from 0 again, and are new messages.
+        inbox.accept(Event::Message(web_message(
+            "x",
+            ("S", "p2", 3),
+            "Bình",
+            "again",
+            6,
+        )));
         let mode = std::fs::metadata(&files.0).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         let status: Value =
@@ -843,9 +893,42 @@ mod tests {
 
         let again = Inbox::new(adapters(), Some(files.clone()));
         let texts: Vec<_> = again.recent(5).map(|m| m.text.clone()).collect();
-        assert_eq!(texts, ["hi", "zalo-cli 1"]);
+        assert_eq!(texts, ["again", "hi", "zalo-cli 1"]);
         // A page notification from the run before cannot be clicked any more.
         assert_eq!(again.recent(1).next().unwrap().open, Open::Service);
+        // Stopped: no state left that says the adapters still watch.
+        let mut again = again;
+        again.stop();
+        assert!(!files.1.exists());
+    }
+
+    #[test]
+    fn a_muted_service_leaves_the_list_and_the_feed() {
+        let dir = crate::testutil::tempdir("inbox-mute");
+        let files = (dir.join("feed.jsonl"), dir.join("status.json"));
+        let mut inbox = Inbox::new(
+            vec![
+                Box::new(Fake("zalo-cli", &["zalo"], 50)),
+                Box::new(WebNotify),
+            ],
+            Some(files.clone()),
+        );
+        inbox.accept(health("zalo-cli", true));
+        inbox.accept(health("web-notify", true));
+        inbox.accept(msg("zalo-cli", "zalo", "1"));
+        inbox.accept(Event::Message(web_message(
+            "x",
+            ("S", "p", 0),
+            "Bình",
+            "hi",
+            5,
+        )));
+        inbox.set_muted("zalo", true);
+        let texts: Vec<_> = inbox.recent(5).map(|m| m.text.clone()).collect();
+        assert_eq!(texts, ["hi"]);
+        let feed = std::fs::read_to_string(&files.0).unwrap();
+        assert_eq!(feed.lines().count(), 1, "{feed}");
+        assert!(!inbox.accept(msg("zalo-cli", "zalo", "2")));
     }
 
     #[test]
@@ -860,6 +943,8 @@ mod tests {
             Some(1_796_612_645_000)
         );
         assert_eq!(parse_iso_ms("yesterday"), None);
+        // Not an offset, and not ASCII: refused, not a panic.
+        assert_eq!(parse_iso_ms("2026-12-07T03:04:05+0é12"), None);
         assert_eq!(
             plain("<b>Bình</b>: a &lt; b &amp;&amp; c"),
             "Bình: a < b && c"

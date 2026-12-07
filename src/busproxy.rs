@@ -49,6 +49,8 @@ pub struct Notification {
     pub pid: Option<u32>,
     /// The connection's own count, with `pid` unique while the app runs.
     pub serial: u32,
+    /// The notification it updates (the desktop's id for it), or 0 for a new one.
+    pub replaces: u32,
     pub app: String,
     pub summary: String,
     pub body: String,
@@ -385,7 +387,7 @@ fn notified(sh: &Shared, client: &Client, m: &Message) {
         return;
     }
     let mut r = m.body();
-    let (Ok(app), Ok(_), Ok(_), Ok(summary), Ok(body)) =
+    let (Ok(app), Ok(replaces), Ok(_), Ok(summary), Ok(body)) =
         (r.string(), r.u32(), r.string(), r.string(), r.string())
     else {
         return;
@@ -393,6 +395,7 @@ fn notified(sh: &Shared, client: &Client, m: &Message) {
     f(Notification {
         pid: client.pid,
         serial: m.header.serial,
+        replaces,
         app: app.into(),
         summary: summary.into(),
         body: body.into(),

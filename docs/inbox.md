@@ -46,7 +46,8 @@ inbox what it said. Only the apps on the proxy are heard, so a Slack open
 outside Chathub, or any other app, stays out. The app is known by the name it
 gives (`Telegram Desktop`, `Slack`, `Zalo`) or its executable; Chromium's and
 Chathub's own are left out (the pages' notifications reach the inbox straight
-from the pages).
+from the pages). A notification that updates an earlier one (`replaces_id`)
+is a new message only when its words changed.
 
 ### Porting a service to a better adapter
 
@@ -78,9 +79,10 @@ Next candidates:
 
 The running Chathub writes every kept message to
 `$XDG_RUNTIME_DIR/<socket>.inbox.jsonl`, one JSON object per line, and the
-adapters' state to `<socket>.inbox.json`. Both are `0600` and on the
-runtime directory, so they go away at logout. The last 500 messages are
-kept, and a restarted Chathub picks them up again.
+adapters' state to `<socket>.inbox.json` (removed when Chathub quits). Both
+are `0600` and on the runtime directory, so they go away at logout. Chathub
+keeps the last 500 messages; the file is trimmed back to them once it reaches
+2000 lines, and a restarted Chathub picks them up again.
 
 ```json
 {"at":1796612645000,"service":"zalo","adapter":"zalo-cli","key":"c-7001","chat":"Gia đình","chat_id":"g42","sender":"Hà","text":"Tối nay về ăn cơm nhé","outgoing":false}
@@ -97,8 +99,9 @@ chathub --inbox --status        # which adapter watches which service, and why o
 ## Settings
 
 **Settings → Services → Inbox** turns a service's messages in the inbox on
-or off (`<service>/inbox` in `settings.ini`, on by default). It does not
-change its desktop notifications.
+or off (`<service>/inbox` in `settings.ini`, on by default). Off removes the
+messages it already has from the list and the feed. It does not change its
+desktop notifications.
 
 ## Limits of step 1
 

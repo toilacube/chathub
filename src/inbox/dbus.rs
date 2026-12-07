@@ -87,10 +87,21 @@ pub fn message(n: &Notification, exe: &str, at_ms: i64) -> Option<Message> {
     if summary.trim().is_empty() && body.trim().is_empty() {
         return None;
     }
+    let pid = n.pid.unwrap_or(0);
+    let key = if n.replaces == 0 {
+        format!("{pid}/{}/{at_ms}", n.serial)
+    } else {
+        // An update of a notification already shown: the same words again are not a new
+        // message, other words are.
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&summary, &body).hash(&mut h);
+        format!("{pid}/r{}/{:x}", n.replaces, h.finish())
+    };
     Some(Message {
         service: service.to_string(),
         adapter: "desktop-notify",
-        key: format!("{}/{}/{at_ms}", n.pid.unwrap_or(0), n.serial),
+        key,
         at_ms,
         chat: Chat {
             id: None,
@@ -120,6 +131,7 @@ mod tests {
         Notification {
             pid: Some(4040),
             serial: 7,
+            replaces: 0,
             app: app.into(),
             summary: summary.into(),
             body: body.into(),
@@ -143,5 +155,20 @@ mod tests {
         assert!(message(&n("Chathub", "a", "b"), "/usr/bin/chathub", 1).is_none());
         assert!(message(&n("Chromium", "a", "b"), "/usr/lib/chromium/chromium", 1).is_none());
         assert!(message(&n("Telegram Desktop", "", " "), "/opt/telegram/Telegram", 1).is_none());
+    }
+
+    #[test]
+    fn an_update_with_the_same_words_is_the_same_message() {
+        let tg = "/opt/telegram/Telegram";
+        let update = |body: &str, serial: u32| Notification {
+            serial,
+            replaces: 12,
+            ..n("Telegram Desktop", "Nhóm Dev", body)
+        };
+        let a = message(&update("2 tin mới", 8), tg, 10).unwrap();
+        let b = message(&update("2 tin mới", 9), tg, 20).unwrap();
+        let c = message(&update("3 tin mới", 10), tg, 30).unwrap();
+        assert_eq!(a.key, b.key);
+        assert_ne!(a.key, c.key);
     }
 }

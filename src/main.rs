@@ -487,6 +487,7 @@ impl Hub {
             web::Event::Notify {
                 service,
                 session,
+                page,
                 index,
                 title,
                 body,
@@ -495,8 +496,13 @@ impl Hub {
                     return;
                 };
                 // Every notification goes to the inbox, whatever reaches the desktop.
-                let m =
-                    inbox::web_message(&service, &session, index, &title, &body, model::now_ms());
+                let m = inbox::web_message(
+                    &service,
+                    (&session, &page, index),
+                    &title,
+                    &body,
+                    model::now_ms(),
+                );
                 self.on_inbox(inbox::Event::Message(m));
                 if !self.model.should_notify(row, self.active) {
                     return;
@@ -508,6 +514,7 @@ impl Hub {
                         s.open(row);
                         s.send(Input::Web(web::Request::ClickNotification {
                             session,
+                            page,
                             index,
                         }));
                         s.handle.show();
@@ -585,9 +592,15 @@ impl Hub {
             self.model.wake(row);
         }
         self.open(row);
-        if let inbox::Open::WebNotification { session, index } = &m.open {
+        if let inbox::Open::WebNotification {
+            session,
+            page,
+            index,
+        } = &m.open
+        {
             self.send(Input::Web(web::Request::ClickNotification {
                 session: session.clone(),
+                page: page.clone(),
                 index: *index,
             }));
         }

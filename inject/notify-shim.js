@@ -57,9 +57,14 @@
     }
     const notes = [];
     Object.defineProperty(window, "__chathubNotes", { value: notes });
+    // This load of the page: a reload starts the notes again from 0, so an index alone could
+    // name a note of the page before.
+    const page = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    Object.defineProperty(window, "__chathubPage", { value: page });
     const announce = (title, options, note) => {
         const index = notes.push(note) - 1;
         say("chathub:notify:" + JSON.stringify({
+            page,
             index,
             title: String(title),
             body: String((options && options.body) || ""),
