@@ -111,7 +111,37 @@ pub struct Hub {
     sent_appearance: Option<(bool, appearance::Choice)>,
     /// New messages from every service (`inbox`); its adapters start with the compositor.
     pub inbox: Option<inbox::Inbox>,
+    /// The conversation open in the inbox.
+    pub convo: Convo,
 }
+
+/// The conversation open in the inbox: its history as the adapter reads it back, and the reply
+/// being written.
+#[derive(Default)]
+pub struct Convo {
+    /// `inbox::convo_key` of the open conversation.
+    pub key: Option<String>,
+    pub history: History,
+    pub draft: rune::TextEdit,
+    pub sending: bool,
+    /// Why the last reply did not go.
+    pub error: Option<String>,
+    /// Counts the history reads: one that answers after a newer one was asked for is dropped.
+    turn: u64,
+}
+
+#[derive(Default)]
+pub enum History {
+    /// The adapter cannot read back (a notification), or nothing is open.
+    #[default]
+    None,
+    Loading,
+    Loaded(Vec<inbox::Message>),
+    Failed(String),
+}
+
+/// How many messages of a conversation the inbox reads back.
+const HISTORY: usize = 50;
 
 impl Hub {
     fn send(&self, ev: Input) {
@@ -561,9 +591,16 @@ impl Hub {
     /// A `--start|--stop|--state <app>` command from another process; the compositor answers.
     fn on_inbox(&mut self, ev: inbox::Event) {
         let Some(ib) = &mut self.inbox else { return };
+        let key = match &ev {
+            inbox::Event::Message(m) => Some(inbox::convo_key(m)),
+            inbox::Event::Health { .. } => None,
+        };
         if ib.accept(ev) && self.overlay == Overlay::Inbox {
-            // Looking at it: nothing is new.
+            // Looking at it: nothing is new, and the open conversation is read.
             ib.unseen = 0;
+            if key.is_some() && key == self.convo.key {
+                ib.mark_read(key.as_deref().unwrap_or_default());
+            }
         }
     }
 
@@ -574,9 +611,116 @@ impl Hub {
         } else {
             if let Some(ib) = &mut self.inbox {
                 ib.unseen = 0;
+                if let Some(key) = &self.convo.key {
+                    ib.mark_read(key);
+                }
             }
             Overlay::Inbox
         };
+        if self.overlay == Overlay::Inbox {
+            self.load_history();
+        }
+    }
+
+    /// A conversation picked in the inbox: read, and its history asked for.
+    pub fn select_convo(&mut self, key: String) {
+        let Some(ib) = &mut self.inbox else { return };
+        ib.mark_read(&key);
+        if self.convo.key.as_deref() != Some(key.as_str()) {
+            self.convo.key = Some(key);
+            self.convo.history = History::None;
+            self.convo.draft = rune::TextEdit::default();
+            self.convo.error = None;
+        }
+        self.load_history();
+    }
+
+    /// Back from a conversation to the list (a narrow window shows one of them).
+    pub fn close_convo(&mut self) {
+        self.convo.key = None;
+        self.convo.history = History::None;
+        self.convo.error = None;
+    }
+
+    /// The open conversation's chat id and its adapter's work on it, when the adapter `can`.
+    fn convo_actions(
+        &self,
+        can: impl Fn(inbox::Caps) -> bool,
+    ) -> Option<(String, Arc<dyn inbox::Actions>)> {
+        let ib = self.inbox.as_ref()?;
+        let key = self.convo.key.as_deref()?;
+        let c = ib.conversations().into_iter().find(|c| c.key == key)?;
+        let (caps, actions) = ib.actions(c.adapter)?;
+        Some((c.chat.id.filter(|_| can(caps))?, actions))
+    }
+
+    /// Reads the open conversation's history again, on a thread; what was there stays shown
+    /// until the answer comes.
+    fn load_history(&mut self) {
+        let Some((chat, actions)) = self.convo_actions(|c| c.history) else {
+            self.convo.history = History::None;
+            return;
+        };
+        if !matches!(self.convo.history, History::Loaded(_)) {
+            self.convo.history = History::Loading;
+        }
+        self.convo.turn += 1;
+        let turn = self.convo.turn;
+        let handle = self.handle.clone();
+        let _ = std::thread::Builder::new()
+            .name("inbox-history".into())
+            .spawn(move || {
+                let got = actions.history(&chat, HISTORY);
+                handle.update(move |s: &mut Hub, _| {
+                    if s.convo.turn == turn {
+                        s.convo.history = match got {
+                            Ok(v) => History::Loaded(v),
+                            Err(e) => History::Failed(e),
+                        };
+                    }
+                });
+            });
+    }
+
+    /// Sends the reply written in the open conversation, on a thread. It stays in the field
+    /// until the service took it, and stays there with the reason if it did not.
+    pub fn send_reply(&mut self) {
+        let text = self.convo.draft.text.trim().to_string();
+        if self.convo.sending || text.is_empty() {
+            return;
+        }
+        let Some((chat, actions)) = self.convo_actions(|c| c.reply) else {
+            return;
+        };
+        let key = self.convo.key.clone();
+        self.convo.sending = true;
+        self.convo.error = None;
+        let handle = self.handle.clone();
+        let _ = std::thread::Builder::new()
+            .name("inbox-send".into())
+            .spawn(move || {
+                let sent = actions.send(&chat, &text);
+                // Typed on while it went: that stays.
+                let unchanged = move |s: &Hub| s.convo.draft.text.trim() == text;
+                handle.update(move |s: &mut Hub, _| {
+                    s.convo.sending = false;
+                    match sent {
+                        Err(e) => {
+                            eprintln!("[inbox] reply not sent: {e}");
+                            if s.convo.key == key {
+                                s.convo.error = Some(e);
+                            }
+                        }
+                        Ok(()) if s.convo.key == key => {
+                            if unchanged(s) {
+                                s.convo.draft = rune::TextEdit::default();
+                            }
+                            s.load_history();
+                        }
+                        Ok(()) => {}
+                    }
+                });
+            });
     }
 
     /// A message picked in the inbox: its service, and for a page notification its chat.
@@ -989,12 +1133,15 @@ fn setup(s: &mut Hub, waker: Waker) {
         )
     });
     // CHATHUB_INBOX=web: only the pages' notifications (tests that must not watch the session
-    // bus or the user's Zalo). CHATHUB_ZALO_CLI: zalo-cli's path (a stand-in in tests).
+    // bus or the user's Zalo and Slack). CHATHUB_ZALO_CLI, CHATHUB_SLACK_CLI_BIN: zalo-cli's
+    // and slack-cli's paths (stand-ins in tests).
     let mut adapters: Vec<Box<dyn inbox::Adapter>> = vec![Box::new(inbox::WebNotify)];
     if std::env::var("CHATHUB_INBOX").map_or(true, |v| v != "web") {
         adapters.push(Box::new(inbox::dbus::DesktopNotify::new(s.bus.clone())));
         let zalo_cli = std::env::var_os("CHATHUB_ZALO_CLI").map(PathBuf::from);
         adapters.push(Box::new(inbox::zalo::ZaloCli::new(zalo_cli)));
+        let slack_cli = std::env::var_os("CHATHUB_SLACK_CLI_BIN").map(PathBuf::from);
+        adapters.push(Box::new(inbox::slack::SlackCli::new(slack_cli)));
     }
     let mut ib = inbox::Inbox::new(adapters, files);
     for svc in s.model.services() {
@@ -1326,6 +1473,7 @@ fn main() {
         bus,
         sent_appearance: None,
         inbox: None,
+        convo: Convo::default(),
     })
     .run();
 }

@@ -62,14 +62,23 @@ stand-ins wrote, and that no process is left behind.
 | `zalo` | Settings → Zalo CLI: installs zalo-cli and zalo-mcp, links the skills into two Claude Code config dirs, adds the MCP server to both through a stand-in `claude`, copies the example commands to the fake clipboard. Chathub runs with a home of the test's own (a stand-in Zalo for Linux install in it) and a `PATH` without your zalo-cli and claude |
 | `slack` | Settings → Slack CLI: links `~/.local/bin/slack-cli` to the slack-cli Chathub came with (a stand-in bundle through `CHATHUB_SLACK_CLI`), links the `slack` skill into two Claude Code config dirs, adds `slack-cli mcp` to both, shows who the stand-in slack-cli says is signed in (made up, no real Slack is read), copies the example commands. Same throwaway home and `PATH` as `zalo` |
 | `appearance` | Settings → Appearance. System follows the fake portal from dark to light; Dark holds while the desktop flips twice; System again follows it. Checks Chathub's look, the test page's `prefers-color-scheme`, and what the desktop app on Chathub's bus hears (`SettingChanged` from the portal's name, `ReadOne`, `ReadAll`): the desktop's change, Chathub's dark, nothing of the two flips, the desktop again. Skipped without `dbus-daemon` or PyGObject (`python3-gi`) |
-| `inbox` | The inbox on the private bus of `appearance`, with a notification server and a Telegram stand-in that notifies through Chathub's bus, and a stand-in `zalo-cli` (`tests/ui/fake_inbox.py`): keeps the page's notification, Telegram's and a Slack's desktop notifications (markup removed) and two Zalo messages from zalo-cli; leaves out a Slack outside Chathub (on the bus itself), Zalo's duplicate notification, Chromium's and Chathub's own; the desktop still gets all six. The unread count on the inbox button, the panel, opening a message (the page's notification is clicked), `chathub --inbox` (text, `--json`, one service, `--status`), the feed is 0600, the Settings switch (turning Zalo off takes its messages out of the feed). The other scenarios run with `CHATHUB_INBOX=web`, so they never watch your Zalo. Skipped without `dbus-daemon` or PyGObject |
+| `inbox` | The inbox on the private bus of `appearance`, with a notification server and a Telegram stand-in that notifies through Chathub's bus, and a stand-in `zalo-cli` (`tests/ui/fake_inbox.py`): keeps the page's notification, Telegram's and a Slack's desktop notifications (markup removed) and two Zalo messages from zalo-cli; leaves out a Slack outside Chathub (on the bus itself), Zalo's duplicate notification, Chromium's and Chathub's own; the desktop still gets all six. The unread count on the inbox button, the conversation list, Open in Messenger (the page's notification is clicked), `chathub --inbox` (text, `--json`, one service, `--status`), the feed is 0600, the Settings switch (turning Zalo off takes its messages out of the feed). A stand-in slack-cli that is not signed in: slack-cli is down with its reason and Slack stays with its desktop notifications. The other scenarios run with `CHATHUB_INBOX=web`, so they never watch your Zalo or Slack. Skipped without `dbus-daemon` or PyGObject |
+| `reply` | Conversations, history and replies with stand-ins of zalo-cli and slack-cli (`tests/ui/fake_inbox.py`; nothing reaches a real Zalo or Slack): two conversations with unread counts; a Zalo chat's history read back (`zalo-cli read g42 -n 50 --json`) and merged with the watch's messages, each once; a two-line reply (Vietnamese from the input method, Shift+Enter, Enter) reaching `zalo-cli send g42 -` on stdin, then the history read again; a Slack reply with the Send button through `slack-cli -w dsAI send C42 -`; a reply slack-cli refuses stays in the field with `Not sent: error: not_in_channel` |
 | `perf` | CPU and memory per phase, startup times, frame times ([performance.md](performance.md)) |
 
 ```sh
 cargo build --release
 python3 -I tests/ui/run.py smoke [--lang vi] [--keep]
-python3 -I tests/ui/run.py sleep fit input ime-v1 zalo slack appearance inbox
+python3 -I tests/ui/run.py sleep fit input ime-v1 zalo slack appearance inbox reply
 CHATHUB_TEST_SIZE=2048x1152 CHATHUB_TEST_SCALE=1.25 CHATHUB_PERF_FPS=60 python3 -I tests/ui/run.py perf
+```
+
+One test sends for real, to your own chats only (Zalo's My Documents and
+Slack's DM with yourself), through the real zalo-cli and slack-cli. It needs
+Zalo running and Slack signed in, so it runs only when asked for:
+
+```sh
+cargo test -- --ignored sends_to_my_own_chats
 ```
 
 `--keep` leaves the temp directory for a look. `CHATHUB_BIN` points the

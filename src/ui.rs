@@ -1241,77 +1241,333 @@ fn inbox(s: &Hub, p: &Palette) -> El {
         .font(CAPTION)
         .color(p.text_dim)
         .wrap();
-    let rows: Vec<El> = ib
-        .recent(INBOX_ROWS)
-        .enumerate()
-        .map(|(i, m)| {
-            let svc = s.model.services().iter().find(|x| x.spec.id == m.service);
-            let tile = match svc {
-                Some(svc) => service_tile(s, p, svc),
-                None => el().size(30.0, 30.0),
-            };
-            let (_, _, _, h, mi) = crate::inbox::local(m.at_ms);
-            let who = if m.outgoing {
-                Some(tr("You"))
-            } else {
-                m.sender.clone().filter(|w| *w != m.chat.name)
-            };
-            let head = match who {
-                Some(w) => format!("{} · {w}", m.chat.name),
-                None => m.chat.name.clone(),
-            };
-            let msg = m.clone();
-            row()
-                .key(format!("inbox-{i}"))
-                .w_full()
-                .px(12.0)
-                .py(8.0)
-                .gap(12.0)
-                .radius(10.0)
-                .hover_fill(p.surface_active)
-                .role("button")
-                .label(format!("{}: {head}", name_of(&m.service)))
-                .on_press(move |s: &mut Hub| s.open_message(&msg))
-                .child(tile)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(2.0)
-                        .child(text(clip(&head, 70)).font(ROW_TITLE).color(p.text))
-                        .child(
-                            text(clip(&m.text, 160))
-                                .font(CAPTION)
-                                .color(if m.outgoing { p.text_dim } else { p.text })
-                                .wrap(),
-                        ),
-                )
-                .child(
-                    text(format!("{h:02}:{mi:02}"))
-                        .font(CAPTION)
-                        .color(p.text_dim),
-                )
-        })
-        .collect();
-    let list = if rows.is_empty() {
-        col().w_full().py(24.0).center().child(
+    let convos = ib.conversations();
+    let w = 1000f32.min(s.size.0 as f32 - 32.0);
+    let h = (s.size.1 as f32 - 170.0).max(280.0);
+    if convos.is_empty() {
+        let empty = col().w_full().py(24.0).center().child(
             text(tr(
                 "No messages yet. New messages from every service show up here.",
             ))
             .font(type_::BODY)
             .color(p.text_dim),
-        )
-    } else {
-        col()
-            .key("inbox-list")
-            .w_full()
-            .max_h((s.size.1 as f32 - 180.0).max(200.0))
-            .scroll(ScrollSpec::default())
-            .gap(2.0)
-            .children(rows)
+        );
+        let body = col().w_full().gap(12.0).child(summary).child(empty);
+        return overlay_frame(p, "inbox", tr("Inbox"), w.min(640.0), body);
+    }
+    let open = s
+        .convo
+        .key
+        .as_deref()
+        .and_then(|k| convos.iter().find(|c| c.key == k));
+    // A narrow window shows the list or the open conversation, not both.
+    let narrow = w < 760.0;
+    let panes = match (open, narrow) {
+        (Some(c), true) => row().w_full().h(h).child(conversation(s, p, c, true)),
+        (None, true) => row().w_full().h(h).child(convo_list(s, p, &convos, w)),
+        (open, false) => {
+            let right = match open {
+                Some(c) => conversation(s, p, c, false),
+                None => col().grow(1.0).h_full().center().child(
+                    text(tr("Pick a conversation to read it and reply."))
+                        .font(type_::BODY)
+                        .color(p.text_dim),
+                ),
+            };
+            row()
+                .w_full()
+                .h(h)
+                .gap(12.0)
+                .child(convo_list(s, p, &convos, 300.0))
+                .child(el().w(1.0).h_full().fill(p.border))
+                .child(right)
+        }
     };
-    let body = col().w_full().gap(12.0).child(summary).child(list);
-    let w = 640f32.min(s.size.0 as f32 - 32.0);
+    let body = col().w_full().gap(12.0).child(summary).child(panes);
     overlay_frame(p, "inbox", tr("Inbox"), w, body)
+}
+
+/// A message's time: the hour today, the day before that.
+fn when(ms: i64) -> String {
+    let (y, mo, d, h, mi) = crate::inbox::local(ms);
+    let (ty, tmo, td, _, _) = crate::inbox::local(crate::model::now_ms());
+    if (y, mo, d) == (ty, tmo, td) {
+        format!("{h:02}:{mi:02}")
+    } else {
+        format!("{d:02}/{mo:02} {h:02}:{mi:02}")
+    }
+}
+
+fn tile_of(s: &Hub, p: &Palette, service: &str) -> El {
+    match s.model.services().iter().find(|x| x.spec.id == service) {
+        Some(svc) => service_tile(s, p, svc),
+        None => el().size(30.0, 30.0),
+    }
+}
+
+fn service_name(s: &Hub, id: &str) -> String {
+    s.model
+        .services()
+        .iter()
+        .find(|x| x.spec.id == id)
+        .map_or(id.to_string(), |x| x.spec.name.to_string())
+}
+
+/// The conversations, the newest first: the chat, its last message, the messages not read yet.
+fn convo_list(s: &Hub, p: &Palette, convos: &[crate::inbox::Conversation], w: f32) -> El {
+    let rows: Vec<El> = convos
+        .iter()
+        .take(INBOX_ROWS)
+        .enumerate()
+        .map(|(i, c)| {
+            let m = &c.last;
+            let who = if m.outgoing {
+                Some(tr("You"))
+            } else {
+                m.sender.clone().filter(|w| *w != m.chat.name)
+            };
+            let preview = match who {
+                Some(w) => format!("{w}: {}", m.text),
+                None => m.text.clone(),
+            };
+            let selected = s.convo.key.as_deref() == Some(c.key.as_str());
+            let key = c.key.clone();
+            let mut side = col()
+                .gap(4.0)
+                .items_end()
+                .child(text(when(m.at_ms)).font(CAPTION).color(p.text_dim));
+            if c.unseen > 0 {
+                side = side.child(
+                    el().key(format!("convo-{i}-unread"))
+                        .h(18.0)
+                        .min_w(18.0)
+                        .px(5.0)
+                        .radius(9.0)
+                        .center()
+                        .fill(p.accent)
+                        .child(
+                            text(c.unseen.min(99).to_string())
+                                .font(type_::LABEL)
+                                .color(p.on_accent),
+                        ),
+                );
+            }
+            let mut r = row()
+                .key(format!("convo-{i}"))
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .gap(10.0)
+                .radius(10.0)
+                .center_y()
+                .hover_fill(p.surface_active)
+                .role("button")
+                .label(format!("{}: {}", service_name(s, &c.service), c.chat.name))
+                .on_press(move |s: &mut Hub| s.select_convo(key.clone()))
+                .child(tile_of(s, p, &c.service))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .gap(2.0)
+                        .child(
+                            text(c.chat.name.clone())
+                                .font(ROW_TITLE)
+                                .color(p.text)
+                                .truncate(),
+                        )
+                        .child(
+                            text(clip(&preview, 120))
+                                .font(CAPTION)
+                                .color(if c.unseen > 0 { p.text } else { p.text_dim })
+                                .truncate(),
+                        ),
+                )
+                .child(side);
+            if selected {
+                r = r.fill(p.surface_active);
+            }
+            r
+        })
+        .collect();
+    col()
+        .key("inbox-list")
+        .w(w)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .gap(2.0)
+        .children(rows)
+}
+
+/// One conversation: its messages (what the adapter read back, and what came in since), a way
+/// to the chat in its app, and a reply field where the adapter can send.
+fn conversation(s: &Hub, p: &Palette, c: &crate::inbox::Conversation, back: bool) -> El {
+    let Some(ib) = &s.inbox else { return el() };
+    let caps = ib.actions(c.adapter).map(|(caps, _)| caps);
+    let can_reply = caps.is_some_and(|k| k.reply) && c.chat.id.is_some();
+    let service = service_name(s, &c.service);
+    let last = c.last.clone();
+    let mut header = row().w_full().gap(10.0).center_y();
+    if back {
+        header = header.child(button(p, "inbox-back", tr("Back"), false, true, |s| {
+            s.close_convo()
+        }));
+    }
+    header = header
+        .child(tile_of(s, p, &c.service))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .gap(2.0)
+                .child(
+                    text(c.chat.name.clone())
+                        .font(ROW_TITLE)
+                        .color(p.text)
+                        .truncate(),
+                )
+                .child(
+                    text(format!("{service} · {}", adapter_label(c.adapter)))
+                        .font(CAPTION)
+                        .color(p.text_dim),
+                ),
+        )
+        .child(button(
+            p,
+            "inbox-open",
+            trf("Open in %1", &[&service]),
+            false,
+            true,
+            move |s| s.open_message(&last),
+        ));
+
+    let loaded: &[crate::inbox::Message] = match &s.convo.history {
+        crate::History::Loaded(v) => v,
+        _ => &[],
+    };
+    let messages = crate::inbox::merge(loaded, ib.thread(&c.key));
+    let status = match &s.convo.history {
+        crate::History::Loading => Some(tr("Reading the history…")),
+        crate::History::Failed(e) => Some(trf("Could not read the history: %1", &[&clip(e, 120)])),
+        crate::History::None if !caps.is_some_and(|k| k.history) => Some(tr(
+            "Only what the notifications showed. Open the chat in its app for the rest.",
+        )),
+        _ => None,
+    };
+    let mut list = col()
+        .key("inbox-messages")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .gap(6.0)
+        .scroll(ScrollSpec { stick_bottom: true });
+    if let Some(st) = status {
+        list = list.child(
+            el().w_full()
+                .py(4.0)
+                .center()
+                .child(text(st).font(CAPTION).color(p.text_dim).wrap()),
+        );
+    }
+    let shown = messages.len().saturating_sub(200);
+    for (i, m) in messages.iter().enumerate().skip(shown) {
+        let (fill, ink, dim) = if m.outgoing {
+            (p.accent, p.on_accent, p.on_accent.alpha(0.75))
+        } else {
+            (p.card, p.text, p.text_dim)
+        };
+        let mut bubble = col()
+            .max_w(520.0)
+            .shrink()
+            .px(12.0)
+            .py(8.0)
+            .gap(2.0)
+            .radius(12.0)
+            .fill(fill);
+        if !m.outgoing
+            && let Some(who) = m.sender.as_ref().filter(|w| **w != m.chat.name)
+        {
+            bubble = bubble.child(text(who.clone()).font(CAPTION).color(dim));
+        }
+        bubble = bubble
+            .child(text(m.text.clone()).font(type_::BODY).color(ink).wrap())
+            .child(text(when(m.at_ms)).font(CAPTION).color(dim));
+        let line = row().key(format!("msg-{i}")).w_full();
+        list = list.child(if m.outgoing {
+            line.justify_end().child(bubble)
+        } else {
+            line.child(bubble)
+        });
+    }
+
+    let foot = if can_reply {
+        let field = rune::text_input(&s.convo.draft, type_::BODY)
+            .key("inbox-draft")
+            .color(p.text)
+            .placeholder(
+                tr("Write a reply (Enter sends, Shift+Enter starts a new line)"),
+                p.text_dim,
+            )
+            .on_edit(rune::edit_access(|s: &mut Hub| &mut s.convo.draft))
+            .on_submit(|s: &mut Hub, _| s.send_reply());
+        let sending = s.convo.sending;
+        let empty = s.convo.draft.text.trim().is_empty();
+        let mut foot = col().w_full().gap(6.0).child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_end()
+                .child(
+                    el().grow(1.0)
+                        .shrink()
+                        .px(12.0)
+                        .py(8.0)
+                        .radius(10.0)
+                        .fill(p.card)
+                        .outline(1.0, 0.0, p.border)
+                        .child(rune::auto_grow(field, 1, 6)),
+                )
+                .child(button(
+                    p,
+                    "inbox-send",
+                    if sending { tr("Sending…") } else { tr("Send") },
+                    true,
+                    !sending && !empty,
+                    |s| s.send_reply(),
+                )),
+        );
+        if let Some(e) = &s.convo.error {
+            foot = foot.child(
+                text(trf("Not sent: %1", &[&clip(e, 160)]))
+                    .font(CAPTION)
+                    .color(p.badge)
+                    .wrap(),
+            );
+        }
+        foot
+    } else {
+        // A page's chat opens on its own; a desktop notification only knows the app.
+        let why = if caps.is_some_and(|k| k.open_chat) {
+            trf("Reply in %1: Open in %1 takes you to this chat.", &[&service])
+        } else {
+            trf(
+                "Reply in %1: the way it is watched now cannot send from here.",
+                &[&service],
+            )
+        };
+        col()
+            .w_full()
+            .child(text(why).font(CAPTION).color(p.text_dim).wrap())
+    };
+    col()
+        .key("inbox-convo")
+        .grow(1.0)
+        .shrink()
+        .h_full()
+        .gap(10.0)
+        .child(header)
+        .child(list)
+        .child(foot)
 }
 
 fn help(p: &Palette) -> El {
