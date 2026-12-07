@@ -18,6 +18,20 @@ Then checks the log, the saved settings, the screenshots, and that no process is
   python3 -I tests/ui/run.py ime-v1    input method into Electron 22 (Zalo's text-input v1)
   python3 -I tests/ui/run.py zalo      Settings' Zalo CLI card installs zalo-cli, the skills and
                                        the MCP server into a home of the test's own
+  python3 -I tests/ui/run.py slack   the same for Settings' Slack CLI card and the slack-cli
+                                       Chathub came with (a stand-in)
+  python3 -I tests/ui/run.py appearance  System / Light / Dark: Chathub, the web pages and a
+                                       desktop app on a private bus with a fake portal whose
+                                       color scheme flips mid-run (needs dbus-daemon, python3-gi)
+  python3 -I tests/ui/run.py inbox     the inbox: a page notification, an app's notifications on
+                                       Chathub's bus and a stand-in zalo-cli (tests/ui/fake_inbox.py),
+                                       the inbox panel, opening a message, chathub --inbox, the
+                                       Settings switch (needs dbus-daemon, python3-gi)
+  python3 -I tests/ui/run.py reply     conversations, history and replies through stand-ins of
+                                       zalo-cli and slack-cli (tests/ui/fake_inbox.py)
+  python3 -I tests/ui/run.py gpu       a Chromium app window as Telegram: its GPU buffers reach the
+                                       screen in the right colours and place, read by Rune itself
+                                       (CHATHUB_DMABUF_COPY=1: copied on the CPU instead)
   python3 -I tests/ui/run.py agents    Settings' AI agents switch: an agent (agent_client.py)
                                        drives Messenger on `chathub --cdp-url`, is refused what
                                        would break Chathub, and is cut off when it is turned off
@@ -87,37 +101,49 @@ def stand_ins(tmp: Path, env: dict):
 
 ZALO_SKILLS = ["zalo", "zalo-history", "zalo-send"]
 
-# claude for the zalo scenario: `claude mcp add --scope user zalo -- CMD` writes the server into
-# the config file of $CLAUDE_CONFIG_DIR (else ~/.claude.json), as Claude Code does.
+# claude for the zalo and slack scenarios: `claude mcp add --scope user NAME -- CMD [ARGS]`
+# writes the server into the config file of $CLAUDE_CONFIG_DIR (else ~/.claude.json), as Claude
+# Code does.
 FAKE_CLAUDE = '''
 import json, os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
-if args[:6] != ["mcp", "add", "--scope", "user", "zalo", "--"] or len(args) != 7:
+if args[:4] != ["mcp", "add", "--scope", "user"] or args[5:6] != ["--"] or len(args) < 7:
     sys.exit(f"unexpected arguments: {args}")
+name, command = args[4], args[6:]
 home = Path(os.environ["HOME"])
 d = os.environ.get("CLAUDE_CONFIG_DIR")
 config = Path(d) / ".claude.json" if d else home / ".claude.json"
 with open(home.parent / "claude-calls", "a") as f:
-    f.write(f"{config} {args[6]}\\n")
+    f.write(f"{config} {name} {' '.join(command)}\\n")
 time.sleep(0.6)  # long enough for the button to say so
 data = json.loads(config.read_text()) if config.exists() else {}
-data.setdefault("mcpServers", {})["zalo"] = {"type": "stdio", "command": args[6], "args": []}
+data.setdefault("mcpServers", {})[name] = {"type": "stdio", "command": command[0], "args": command[1:]}
 config.write_text(json.dumps(data))
+'''
+
+# slack-cli as Chathub's packages bring it, for the slack scenario: who it is signed in as is
+# made up (no real Slack is read), and each run is logged.
+FAKE_SLACK_CLI = '''#!/bin/sh
+echo "$*" >> "$(dirname "$(readlink -f "$0")")/../slack-cli-calls"
+[ "$*" = "status --json" ] || exit 2
+echo '{"problems": [], "sources": [{"dir": "/x", "name": "Slack"}], "workspaces": [
+  {"domain": "acme", "id": "T0", "ok": true, "source": "Slack", "user": "an", "userId": "U0", "workspace": "Acme"}]}'
 '''
 
 
 SYSTEM_BIN = {"/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/local/sbin"}
 
 
-def zalo_home(tmp: Path, env: dict) -> str | None:
-    """A home of the test's own with a Zalo for Linux install (clients and skills) and a second
-    Claude Code config dir in use; a fake claude first on PATH, and the user's own zalo-cli,
-    zalo-mcp and claude out of it. Chathub's Settings install into this home, never into yours.
+def zalo_home(tmp: Path, env: dict, slack: bool = False) -> str | None:
+    """A home of the test's own with a Zalo for Linux install (clients and skills), or for
+    `slack` a slack-cli bundle like the packages' ($CHATHUB_SLACK_CLI), and a second Claude Code
+    config dir in use; a fake claude first on PATH, and the user's own zalo-cli, zalo-mcp,
+    slack-cli and claude out of it. Chathub's Settings install into this home, never into yours.
     Returns why the scenario cannot run, if it cannot."""
     dirs = []
     for d in env.get("PATH", "").split(":"):
-        has = [t for t in ("zalo-cli", "zalo-mcp", "claude") if d and (Path(d) / t).exists()]
+        has = [t for t in ("zalo-cli", "zalo-mcp", "slack-cli", "claude") if d and (Path(d) / t).exists()]
         if not has:
             dirs.append(d)
         elif d in SYSTEM_BIN:
@@ -126,13 +152,22 @@ def zalo_home(tmp: Path, env: dict) -> str | None:
                 return f"{d} has {', '.join(has)}"
             dirs.append(d)
     home = tmp / "home"
-    src = home / ".local/share/zalo-linux/current"
-    (src / "clients").mkdir(parents=True)
-    for tool in ("zalo-cli", "zalo-mcp"):
-        (src / "clients" / f"{tool}.mjs").write_text("")
-    for skill in ZALO_SKILLS:
-        (src / "skills" / skill).mkdir(parents=True)
-        (src / "skills" / skill / "SKILL.md").write_text("---\n")
+    if slack:
+        bundle = tmp / "lib/chathub/slack-cli"
+        (bundle / "skills/slack").mkdir(parents=True)
+        (bundle / "skills/slack/SKILL.md").write_text("---\n")
+        (bundle / "slack-cli").write_text(FAKE_SLACK_CLI)
+        (bundle / "slack-cli").chmod(0o755)
+        env["CHATHUB_SLACK_CLI"] = str(bundle)
+    else:
+        src = home / ".local/share/zalo-linux/current"
+        (src / "clients").mkdir(parents=True)
+        for tool in ("zalo-cli", "zalo-mcp"):
+            (src / "clients" / f"{tool}.mjs").write_text("")
+        for skill in ZALO_SKILLS:
+            (src / "skills" / skill).mkdir(parents=True)
+            (src / "skills" / skill / "SKILL.md").write_text("---\n")
+    home.mkdir(exist_ok=True)
     (home / ".claude-work").mkdir()
     (home / ".claude-work" / ".claude.json").write_text("{}")
     claude = tmp / "bin" / "claude"
@@ -145,6 +180,60 @@ def zalo_home(tmp: Path, env: dict) -> str | None:
         env.pop(k, None)
     env["PATH"] = ":".join([str(tmp / "bin")] + [d for d in dirs if d])
     return None
+
+
+BUS_CONFIG = """<busconfig>
+  <type>session</type>
+  <listen>unix:path={socket}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"""
+
+
+def private_desktop(tmp: Path, env: dict):
+    """A session bus of the test's own (no service activation) with a fake portal on it whose
+    color scheme starts dark; the Telegram stand-in reads the scheme through Chathub's proxy.
+    Returns (processes, portal) or why the scenario cannot run."""
+    try:
+        import gi  # noqa: F401  (the fake portal and app run on PyGObject)
+    except ImportError:
+        return "no PyGObject (python3-gi)"
+    if not shutil.which("dbus-daemon"):
+        return "no dbus-daemon"
+    socket = tmp / "bus"
+    conf = tmp / "bus.conf"
+    conf.write_text(BUS_CONFIG.format(socket=socket))
+    daemon = subprocess.Popen(["dbus-daemon", f"--config-file={conf}", "--nofork", "--nopidfile",
+                               "--print-address=1"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    # The daemon prints its address once it accepts connections. Its socket file appears earlier
+    # (at bind, before listen), and the fake portal connecting then would be refused.
+    printed = daemon.stdout.readline()
+    daemon.stdout.close()
+    if not printed:
+        daemon.kill()
+        return "dbus-daemon did not start"
+    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={socket}"
+    ready = tmp / "portal-ready"
+    portal = subprocess.Popen([sys.executable, "-I", str(HERE / "fake_portal.py"), str(ready), "1"],
+                              env=env, stdout=open(tmp / "portal.log", "wb"), stderr=subprocess.STDOUT)
+    for _ in range(100):
+        if ready.exists():
+            break
+        time.sleep(0.05)
+    else:
+        portal.kill()
+        daemon.kill()
+        return "the fake portal did not start: " + (tmp / "portal.log").read_text(errors="replace")
+    env["CHATHUB_APP_TELEGRAM"] = (
+        f'{tmp}/bin/fake-telegram -T "Telegram (2)" {sys.executable} -I {HERE / "fake_bus_app.py"} {tmp / "telegram-bus"}'
+    )
+    return [portal, daemon], portal
 
 
 CLK_TCK = os.sysconf("SC_CLK_TCK")
@@ -262,7 +351,66 @@ PERF_WINDOWS = [
     ("desktop app printing non-stop (seq)", 19.0, 27.5),
     ("web service on screen, idle", 31.0, 40.0),
     ("split view (web + desktop app), idle", 43.0, 50.0),
+    ("GPU app on screen, drawing every frame", 54.0, 62.0),
 ]
+
+
+def gpu_app(tmp: Path, page: str) -> str | None:
+    """A Telegram stand-in that draws on the GPU: a Chromium of its own showing web/<page> as an
+    app window, which hands the compositor linear ARGB8888 dmabufs, as Telegram, Slack and Zalo
+    do. None without Chromium."""
+    browser = next(filter(None, map(shutil.which, ["chromium", "chromium-browser", "google-chrome"])), None)
+    if not browser:
+        return None
+    return (f"{browser} --ozone-platform=wayland --user-data-dir={tmp}/gpu-app --no-first-run "
+            f"--no-default-browser-check --password-store=basic --app={(HERE / 'web' / page).as_uri()}")
+
+
+def perf_gpu_app(tmp: Path) -> str | None:
+    """perf's Telegram stand-in: web/animate.html, which draws every frame.
+    CHATHUB_PERF_GPU_APP replaces it."""
+    return os.environ.get("CHATHUB_PERF_GPU_APP") or gpu_app(tmp, "animate.html")
+
+
+def png_pixels(path: Path):
+    """Reads an 8-bit RGB or RGBA PNG (as Rune writes them): returns (width, height, rgb(x, y))."""
+    import struct
+    import zlib
+    data = path.read_bytes()
+    pos, idat = 8, b""
+    while pos < len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + length]
+        if kind == b"IHDR":
+            w, h, depth, color = struct.unpack(">IIBB", body[:10])
+            assert depth == 8 and color in (2, 6), f"{path.name}: depth {depth}, color type {color}"
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + length
+    bpp = 3 if color == 2 else 4
+    raw, stride = zlib.decompress(idat), w * bpp
+    rows, prev = [], bytearray(stride)
+    for y in range(h):
+        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if f == 1:
+                line[i] = (line[i] + a) & 255
+            elif f == 2:
+                line[i] = (line[i] + b) & 255
+            elif f == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(line)
+        prev = line
+    return w, h, lambda x, y: tuple(rows[y][x * bpp:x * bpp + 3])
+# Where a service's pane starts at 1200 points wide (the sidebar's width), for the gpu scenario.
+GPU_PANE_LEFT = 64
 PERF_EVENTS = ["[comp] listening", "[chathub] telegram window", "[chathub] zalo window",
                "[chathub] messenger window", "[chathub] x window", "[chathub] messenger icon"]
 
@@ -283,8 +431,9 @@ def perf_report(sampler: Sampler, log: str, out: Path, size: str, scale: str, fp
             "peak_pss_mib": {g: round(v / 1024, 1) for g, v in peak.items()},
             "binary_bytes": os.path.getsize(BIN), "binary_stripped_bytes": stripped, "rune": stats}
     (out / "report.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
-    md = [f"Window {size} at scale {scale}, headless at {fps} frames a second; 3 web services on the local test page, Telegram and Zalo "
-          "stand-ins (foot), a Slack stand-in that keeps crashing.", "",
+    md = [f"Window {size} at scale {scale}, headless at {fps} frames a second; 3 web services on the local test page, a Zalo "
+          "stand-in (foot), a Telegram stand-in that draws every frame on the GPU (web/animate.html in a Chromium of its own), "
+          "a Slack stand-in that keeps crashing.", "",
           "| Phase | Chathub CPU | Chromium CPU | Apps CPU | Chathub PSS | Chromium PSS | Apps PSS |",
           "| --- | --- | --- | --- | --- | --- | --- |"]
     for name, w in rows:
@@ -457,6 +606,8 @@ def run(name: str, lang: str, keep: bool) -> bool:
             "CHATHUB_WEB_MESSENGER": page + "#Messenger",
             "CHATHUB_WEB_WHATSAPP": page + "#WhatsApp",
             "CHATHUB_WEB_X": page + "#X",
+            # The inbox watches only the pages: never the session bus or the user's own Zalo.
+            "CHATHUB_INBOX": "web",
         }
     )
     # Snap Chromium (Ubuntu's) cannot start without a session bus. Only for a machine with no
@@ -481,6 +632,54 @@ def run(name: str, lang: str, keep: bool) -> bool:
         env["CHATHUB_HIBERNATE_CHECK_MS"] = "500"
     if name in ("input", "agents"):
         env["CHATHUB_DEBUG"] = "1"  # the page's log lines ("[web] messenger: field ...")
+    desktop = []
+    if name == "inbox":
+        env["CHATHUB_DEBUG"] = "1"  # "[web] messenger: notification clicked"
+        del env["CHATHUB_INBOX"]
+        got = private_desktop(tmp, env)
+        if isinstance(got, str):
+            print(f"SKIP: {got}")
+            shutil.rmtree(tmp, ignore_errors=True)
+            return True
+        desktop, _ = got
+        fake = f"{sys.executable} -I {HERE / 'fake_inbox.py'}"
+        notifyd = subprocess.Popen([*fake.split(), "notifyd", str(tmp)], env=env,
+                                   stdout=open(tmp / "notifyd.log", "wb"), stderr=subprocess.STDOUT)
+        desktop.insert(0, notifyd)
+        for _ in range(100):
+            if (tmp / "notifyd-ready").exists():
+                break
+            time.sleep(0.05)
+        # The Telegram stand-in sends the apps' notifications through Chathub's bus.
+        env["CHATHUB_APP_TELEGRAM"] = (
+            f'{tmp}/bin/fake-telegram -T "Telegram (2)" {fake} app {tmp} {env["DBUS_SESSION_BUS_ADDRESS"]}'
+        )
+        w = tmp / "bin" / "fake-zalo-cli"
+        w.write_text(f'#!/bin/sh\nexec {fake} zalo-cli {tmp} "$@"\n')
+        w.chmod(0o755)
+        env["CHATHUB_ZALO_CLI"] = str(w)
+        # A slack-cli that is not signed in: Slack stays with its desktop notifications.
+        w = tmp / "bin" / "fake-slack-cli"
+        w.write_text(f'#!/bin/sh\nexec {fake} slack-out {tmp} "$@"\n')
+        w.chmod(0o755)
+        env["CHATHUB_SLACK_CLI_BIN"] = str(w)
+        # A telegram-cli with no app set up: Telegram stays with its desktop notifications.
+        w = tmp / "bin" / "fake-telegram-cli"
+        w.write_text(f'#!/bin/sh\nexec {fake} telegram-out {tmp} "$@"\n')
+        w.chmod(0o755)
+        env["CHATHUB_TELEGRAM_CLI_BIN"] = str(w)
+    if name == "reply":
+        # Conversations, history and replies through stand-ins of zalo-cli, slack-cli and
+        # telegram-cli; no session bus, so desktop-notify is down.
+        del env["CHATHUB_INBOX"]
+        env["CHATHUB_DEBUG"] = "1"
+        fake = f"{sys.executable} -I {HERE / 'fake_inbox.py'}"
+        for tool, var in [("zalo-cli", "CHATHUB_ZALO_CLI"), ("slack-cli", "CHATHUB_SLACK_CLI_BIN"),
+                          ("telegram-cli", "CHATHUB_TELEGRAM_CLI_BIN")]:
+            w = tmp / "bin" / f"fake-{tool}"
+            w.write_text(f'#!/bin/sh\nexec {fake} {tool} {tmp} "$@"\n')
+            w.chmod(0o755)
+            env[var] = str(w)
     if name == "ime-v1":
         # Zalo's text field: an Electron 22 window (the runtime zalo-linux ships, without Zalo).
         electron = os.environ.get("CHATHUB_TEST_ELECTRON22") or str(
@@ -494,12 +693,21 @@ def run(name: str, lang: str, keep: bool) -> bool:
             f"{electron} --user-data-dir={tmp}/electron22 --no-sandbox --ozone-platform=wayland "
             f"--enable-features=UseOzonePlatform --enable-wayland-ime")
         clip.mkdir(exist_ok=True)
-    if name == "zalo":
-        why = zalo_home(tmp, env)
+    if name in ("zalo", "slack"):
+        why = zalo_home(tmp, env, slack=name == "slack")
         if why:
             print(f"SKIP: {why}: the scenario needs a PATH without the real tools")
             shutil.rmtree(tmp, ignore_errors=True)
             return True
+    if name == "appearance":
+        got = private_desktop(tmp, env)
+        if isinstance(got, str):
+            print(f"SKIP: {got}")
+            shutil.rmtree(tmp, ignore_errors=True)
+            return True
+        desktop, portal = got
+        env["CHATHUB_DEBUG"] = "1"  # the page's log lines ("[web] messenger: scheme ...")
+        (tmp / "settings.ini").write_text("[General]\ncurrent=messenger\nappearance=system\n")
     scale, size = "1", "1200x800"
     if name == "fit":
         # A 2560x1440 monitor at 1.25x and a zoomed web service: the page still fits its pane.
@@ -511,6 +719,18 @@ def run(name: str, lang: str, keep: bool) -> bool:
         scale = os.environ.get("CHATHUB_TEST_SCALE", scale)
         fps = os.environ.get("CHATHUB_PERF_FPS", "2")
         env["RUNE_GPU_LOG"] = "1"  # the report names the GPU the numbers were taken on
+        app = perf_gpu_app(tmp)
+        if not app:
+            sys.exit("perf needs Chromium (or CHATHUB_PERF_GPU_APP) for its GPU app")
+        env["CHATHUB_APP_TELEGRAM"] = app
+    if name == "gpu":
+        app = gpu_app(tmp, "gpu.html")
+        if not app:
+            print("SKIP: no Chromium for the GPU app")
+            shutil.rmtree(tmp, ignore_errors=True)
+            return True
+        env["CHATHUB_APP_TELEGRAM"] = app
+        env["CHATHUB_DEBUG"] = "1"  # "[comp] surface N: dmabuf DrmFourcc(AR24) ..., read by Rune"
     args =[str(BIN), "--realtime", "--script", str(script), "--size", size, "--scale", scale,
             "--fps", fps, "--duration", "auto"]
     if name != "perf":
@@ -542,11 +762,33 @@ def run(name: str, lang: str, keep: bool) -> bool:
     agent = {}
     if name == "agents":
         agent = agents_timeline(start, env, out)
+    if name == "appearance":
+        # The desktop turns light while Chathub follows it, then flips twice while Chathub is
+        # set to dark: the apps must not hear those.
+        import signal
+        for at, sig in [(8.0, signal.SIGUSR2), (15.5, signal.SIGUSR1), (16.5, signal.SIGUSR2)]:
+            time.sleep(max(0.0, start + at - time.time()))
+            portal.send_signal(sig)
+    inbox_cli = {}
+    if name == "inbox":
+        # chathub --inbox from another process while Chathub runs.
+        time.sleep(max(0.0, start + 16.5 - time.time()))
+        for key, extra in [("text", []), ("json", ["--json"]), ("status", ["--status"]),
+                           ("zalo", ["zalo"])]:
+            r = subprocess.run([str(BIN), "--inbox", *extra], env=env, capture_output=True, timeout=30)
+            inbox_cli[key] = (r.returncode, r.stdout.decode(), r.stderr.decode())
+            print(f"[ui] chathub --inbox {' '.join(extra)} -> {r.returncode}\n{r.stdout.decode()}", end="")
     try:
         proc.wait(timeout=240)
     except subprocess.TimeoutExpired:
         proc.kill()
     logfile.close()
+    for p in desktop:
+        p.terminate()
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            p.kill()
     log = (out / "log.txt").read_text(errors="replace")
     print(f"[ui] exit {proc.returncode} after {time.time() - start:.1f}s, log in {out / 'log.txt'}")
     time.sleep(1.0)
@@ -592,7 +834,7 @@ def run(name: str, lang: str, keep: bool) -> bool:
         else:
             print("ok: file downloaded")
         # doNotDisturb: a click in the middle of its line in Settings, not on the switch.
-        for key in ["lightMode=true", "splitRatio=0.3", "current=zalo", "doNotDisturb=true"]:
+        for key in ["appearance=light", "splitRatio=0.3", "current=zalo", "doNotDisturb=true"]:
             if key not in settings:
                 ok = fail(f"settings lack {key!r}:\n{settings}")
             else:
@@ -609,6 +851,31 @@ def run(name: str, lang: str, keep: bool) -> bool:
         expect("[chathub] x asleep", "X fell asleep")
         expect("want native=[\"zalo\", \"slack\", \"telegram\"] web=[\"messenger\"]", "asleep services stopped")
         expect("[chathub] whatsapp window", "WhatsApp woke up when opened")
+    if name == "appearance":
+        def in_order(prefix, want, why):
+            nonlocal ok
+            got = [line.split(prefix, 1)[1].strip() for line in log.splitlines() if prefix in line]
+            # Repeats of the same look (a page loaded again) are fine; the order of changes is not.
+            changes = [g for i, g in enumerate(got) if i == 0 or g != got[i - 1]]
+            if changes != want:
+                ok = fail(f"{why}: {changes}, not {want}")
+            else:
+                print(f"ok: {why}: {' -> '.join(want)}")
+        in_order("[chathub] appearance ", ["dark (system)", "light (system)", "dark (dark)", "light (system)"],
+                 "Chathub follows the desktop, then the choice, then the desktop again")
+        in_order("messenger: scheme ", ["dark", "light", "dark", "light"],
+                 "the web page's prefers-color-scheme follows Chathub")
+        heard = (tmp / "telegram-bus").read_text().splitlines() if (tmp / "telegram-bus").exists() else []
+        want = ["start 1 all 1", "changed 2 read 2 all 2", "changed 1 read 1 all 1", "changed 2 read 2 all 2"]
+        if heard != want:
+            ok = fail(f"the desktop app on Chathub's bus heard {heard}, not {want}")
+        else:
+            print("ok: the desktop app heard the desktop, then Chathub's dark (not the desktop's flips), "
+                  "then the desktop again; ReadOne and ReadAll agree each time")
+        if "appearance=system" not in settings:
+            ok = fail(f"settings lack appearance=system:\n{settings}")
+        else:
+            print("ok: settings saved appearance=system")
     if name == "input":
         expect("[clipboard] desktop copy: text/plain;charset=utf-8", "the desktop's copy offered to the apps")
         expect("[clipboard] app copy: text/plain;charset=utf-8", "the app's copy taken for the desktop")
@@ -681,6 +948,168 @@ def run(name: str, lang: str, keep: bool) -> bool:
             ok = fail(f"the example commands did not reach the clipboard: {copies}")
         else:
             print("ok: example commands copied to the desktop clipboard")
+    if name == "slack":
+        home = tmp / "home"
+        bundle = tmp / "lib/chathub/slack-cli"
+        cli = home / ".local/bin/slack-cli"
+        if not cli.is_symlink() or Path(os.readlink(cli)) != bundle / "slack-cli":
+            ok = fail(f"{cli} is not a link to the slack-cli Chathub came with")
+        else:
+            print("ok: slack-cli linked into ~/.local/bin")
+        for conf in (".claude", ".claude-work"):
+            link = home / conf / "skills/slack"
+            if not link.is_symlink() or Path(os.readlink(link)) != bundle / "skills/slack":
+                ok = fail(f"the slack skill is not linked into ~/{conf}/skills")
+            else:
+                print(f"ok: the slack skill linked into ~/{conf}/skills")
+        for config in (home / ".claude.json", home / ".claude-work" / ".claude.json"):
+            data = json.loads(config.read_text()) if config.exists() else {}
+            server = data.get("mcpServers", {}).get("slack", {})
+            if server.get("command") != str(cli) or server.get("args") != ["mcp"]:
+                ok = fail(f"no slack MCP server in {config}: {data}")
+            else:
+                print(f"ok: MCP server 'slack-cli mcp' added to {config.relative_to(home)}")
+        calls = (tmp / "claude-calls").read_text().splitlines() if (tmp / "claude-calls").exists() else []
+        if len(calls) != 2:
+            ok = fail(f"claude mcp add ran {len(calls)} times, not once per config: {calls}")
+        runs = (tmp / "lib/chathub/slack-cli-calls").read_text().splitlines() \
+            if (tmp / "lib/chathub/slack-cli-calls").exists() else []
+        if not runs or set(runs) != {"status --json"}:
+            ok = fail(f"the card did not ask slack-cli who is signed in: {runs}")
+        else:
+            print(f"ok: the card asked slack-cli status --json ({len(runs)}x)")
+        copies = (clip / "copies").read_text().splitlines() if (clip / "copies").exists() else []
+        texts = [bytes.fromhex(c.split(" ", 1)[1]).decode() for c in copies if c.startswith("text/plain")]
+        if len(texts) != 1 or not texts[0].startswith("slack-cli status"):
+            ok = fail(f"the example commands did not reach the clipboard: {copies}")
+        else:
+            print("ok: example commands copied to the desktop clipboard")
+
+    # The inbox's feed and status sit beside the control socket; read, then removed.
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir())
+    socket = env["CHATHUB_WAYLAND_SOCKET"]
+    feed_file = runtime / f"{socket}.inbox.jsonl"
+    feed = [json.loads(l) for l in feed_file.read_text().splitlines()] if feed_file.exists() else []
+    if feed_file.exists() and feed_file.stat().st_mode & 0o777 != 0o600:
+        ok = fail(f"the inbox feed is not private: {oct(feed_file.stat().st_mode)}")
+    for f in (feed_file, runtime / f"{socket}.inbox.json"):
+        f.unlink(missing_ok=True)
+    if name == "smoke":
+        got = [(m["service"], m["adapter"], m["chat"], m["text"]) for m in feed]
+        if got != [("messenger", "web-notify", "Lan", "Tối nay đi ăn không?")]:
+            ok = fail(f"the page's notification is not the one inbox message: {got}")
+        else:
+            print("ok: the page's notification reached the inbox")
+    if name == "inbox":
+        # The feed as `chathub --inbox --json` printed it while Chathub ran, before the Settings
+        # switch turned Zalo off.
+        rc, text, _ = inbox_cli.get("json", (None, "", ""))
+        running = [json.loads(l) for l in text.splitlines()] if rc == 0 else []
+        got = sorted((m["service"], m["adapter"], m["chat"], m["sender"] or "", m["text"], m["outgoing"])
+                     for m in running)
+        want = sorted([
+            ("zalo", "zalo-cli", "Gia đình", "Hà", "Tối nay về ăn cơm nhé", False),
+            ("zalo", "zalo-cli", "Gia đình", "", "Dạ", True),
+            ("telegram", "desktop-notify", "Nhóm Dev", "", "Bình: deploy xong & chạy rồi", False),
+            ("slack", "desktop-notify", "#dev", "", "Slack inside Chathub", False),
+            ("messenger", "web-notify", "Lan", "", "Tối nay đi ăn không?", False),
+        ])
+        if got != want:
+            ok = fail("the inbox did not keep exactly the expected messages:\n  "
+                      + "\n  ".join(map(str, got)))
+        else:
+            print("ok: inbox kept Zalo (zalo-cli), Telegram (its notification through Chathub's bus, markup "
+                  "gone), a Slack inside Chathub and the page's notification; left out a Slack outside "
+                  "Chathub, Zalo's duplicate, Chromium's and Chathub's own")
+        shown = (tmp / "desktop-notifications").read_text().splitlines() \
+            if (tmp / "desktop-notifications").exists() else []
+        if len(shown) != 6:
+            ok = fail(f"the desktop did not get all six notifications: {shown}")
+        else:
+            print("ok: the desktop still got every notification (the proxy only listens)")
+        expect("[inbox] zalo-cli up", "zalo-cli adapter up")
+        expect("[inbox] desktop-notify up", "desktop-notify adapter up")
+        expect("[inbox] web-notify up", "web-notify adapter up")
+        expect("[web] messenger: notification clicked", "opening the message clicked the page's notification")
+        calls = (tmp / "inbox-calls").read_text() if (tmp / "inbox-calls").exists() else ""
+        if "zalo-cli watch --json ZALO_AUTOSTART=0" not in calls:
+            ok = fail(f"zalo-cli was not run as watch --json with ZALO_AUTOSTART=0: {calls!r}")
+        else:
+            print("ok: zalo-cli runs as watch --json and never starts Zalo")
+        rc, text, _ = inbox_cli.get("text", (None, "", ""))
+        lines = text.splitlines()
+        if rc != 0 or len(lines) != 5 or not any("zalo      Gia đình · Hà: Tối nay về ăn cơm nhé" in l for l in lines) \
+                or not any("Gia đình · me: Dạ" in l for l in lines):
+            ok = fail(f"chathub --inbox printed: {inbox_cli.get('text')}")
+        else:
+            print("ok: chathub --inbox lists the five messages")
+        # Zalo turned off in Settings: its messages left the feed, the others stayed.
+        if [m["key"] for m in feed] != [m["key"] for m in running if m["service"] != "zalo"]:
+            ok = fail(f"turning Zalo off did not leave the others only: {[m['key'] for m in feed]}")
+        else:
+            print("ok: turning Zalo off in Settings took its messages out of the feed")
+        rc, text, _ = inbox_cli.get("zalo", (None, "", ""))
+        if rc != 0 or len(text.splitlines()) != 2:
+            ok = fail(f"chathub --inbox zalo printed: {inbox_cli.get('zalo')}")
+        else:
+            print("ok: chathub --inbox zalo shows only Zalo")
+        rc, text, _ = inbox_cli.get("status", (None, "", ""))
+        status = {l.split()[0]: l for l in text.splitlines() if l.strip()}
+        if rc != 0 or "watches: zalo" not in status.get("zalo-cli", "") \
+                or "watches: slack, telegram" not in status.get("desktop-notify", "") \
+                or "watches: messenger, whatsapp, x" not in status.get("web-notify", "") \
+                or "not signed in to Slack" not in status.get("slack-cli", "") \
+                or "no Telegram app set up" not in status.get("telegram-cli", ""):
+            ok = fail(f"chathub --inbox --status printed: {inbox_cli.get('status')}")
+        else:
+            print("ok: chathub --inbox --status: zalo-cli has Zalo, desktop-notify Slack and Telegram "
+                  "(slack-cli is down: not signed in; telegram-cli is down: no app set up)")
+        ini = configparser.ConfigParser(interpolation=None)
+        ini.read_string(settings)
+        if ini.get("zalo", "inbox", fallback=None) != "false":
+            ok = fail(f"the Inbox switch in Settings did not save zalo inbox=false:\n{settings}")
+        else:
+            print("ok: the Inbox switch in Settings saved zalo inbox=false")
+    if name == "reply":
+        expect("[inbox] zalo-cli up", "zalo-cli adapter up")
+        expect("[inbox] slack-cli up", "slack-cli adapter up")
+        expect("[inbox] telegram-cli up", "telegram-cli adapter up")
+        calls = (tmp / "inbox-calls").read_text().splitlines() if (tmp / "inbox-calls").exists() else []
+        zenv = "ZALO_AUTOSTART=0 ZALO_CHATHUB=0"
+        tg_read = "telegram-cli --json read -n 50 -- -1001234"
+        want_calls = [f"zalo-cli watch --json {zenv}", "slack-cli --json watch",
+                      "telegram-cli --json watch",
+                      f"zalo-cli read g42 -n 50 --json {zenv}", f"zalo-cli send g42 - {zenv}",
+                      "slack-cli -w dsAI --json read C42 -n 50", "slack-cli -w dsAI send C42 -",
+                      tg_read, "telegram-cli send -- -1001234 -"]
+        missing = [c for c in want_calls if c not in calls]
+        if missing:
+            ok = fail(f"zalo-cli / slack-cli / telegram-cli were not run as expected; missing {missing} in {calls}")
+        else:
+            print("ok: history read with `zalo-cli read g42 -n 50 --json`, `slack-cli -w dsAI --json "
+                  "read C42 -n 50` and `telegram-cli --json read -n 50 -- -1001234` (a group's id "
+                  "starts with -), replies sent with `send <chat> -` (Zalo never started)")
+        rereads = (calls.count(f"zalo-cli read g42 -n 50 --json {zenv}"),
+                   calls.count("slack-cli -w dsAI --json read C42 -n 50"), calls.count(tg_read))
+        if min(rereads) < 2:
+            ok = fail(f"the history was not read again after a reply went: {rereads}")
+        else:
+            print("ok: each conversation's history was read again after its reply went")
+        sent_file = tmp / "sent"
+        sent = [json.loads(l) for l in sent_file.read_text().splitlines()] if sent_file.exists() else []
+        got = [(s["service"], s["chat"], s["text"]) for s in sent]
+        want = [("zalo", "g42", "Dạ, con về liền\n7h nhe"), ("slack", "C42", "ok, deploy roi"),
+                ("telegram", "-1001234", "8h tối nhé")]
+        if got != want:
+            ok = fail(f"the stand-ins did not get exactly the replies typed: {got}")
+        else:
+            print("ok: the replies reached the stand-ins on stdin, the Zalo one in two lines with "
+                  "Vietnamese from the input method, written, left for Slack and back; the failed "
+                  "one was not kept")
+        expect("[inbox] history for an earlier pick dropped",
+               "Zalo's history, answering after Slack was picked, was not shown under Slack")
+        expect("[inbox] reply not sent: error: not_in_channel",
+               "a reply Slack refused is reported, with slack-cli's reason")
 
     if name == "agents":
         ok = agents_checks(agent, log, settings, clip, expect) and ok
@@ -705,6 +1134,42 @@ def run(name: str, lang: str, keep: bool) -> bool:
             frame.rename(out / f"{m['name']}.png")
         else:
             ok = fail(f"no screenshot for mark {m['name']}")
+
+    if name == "gpu":
+        expect("[chathub] telegram window", "the GPU app mapped")
+        copy = os.environ.get("CHATHUB_DMABUF_COPY") == "1"
+        how = "copied" if copy else "read by Rune"
+        # "[comp] surface 2: dmabuf DrmFourcc(AR24) 1136x800, read by Rune"
+        if not any(line.startswith("[comp] surface ") and "dmabuf DrmFourcc(AR24)" in line and line.endswith(how)
+                   for line in log.splitlines()):
+            ok = fail(f"no ARGB8888 dmabuf {how} in the log")
+        else:
+            print(f"ok: the GPU app's ARGB8888 dmabufs are {how}")
+        if not copy:
+            expect("[comp] Rune reads the apps' buffers on its GPU", "Rune reads the buffers itself")
+        if "could not read" in log or "; copying it" in log or "another GPU" in log:
+            ok = fail("Rune fell back to the CPU copy")
+        # The pane (right of the sidebar, below nothing): its left half red and right half blue,
+        # swapped by the click, back by the next. Points near the top, middle and bottom of each half
+        # catch a wrong stride or offset as well as swapped colour channels.
+        red, blue = (0xe0, 0x10, 0x20), (0x20, 0x40, 0xc0)
+        for mark, left, right in [("01-gpu-app", red, blue), ("02-gpu-app-swapped", blue, red),
+                                  ("03-gpu-app-back", red, blue)]:
+            shot = out / f"{mark}.png"
+            if not shot.exists():
+                continue
+            w, h, rgb = png_pixels(shot)
+            x0, x1 = GPU_PANE_LEFT * w // 1200, w
+            wrong = []
+            for y in (h * 15 // 100, h // 2, h * 85 // 100):
+                for x, want in ((x0 + (x1 - x0) // 4, left), (x0 + (x1 - x0) * 3 // 4, right)):
+                    got = rgb(x, y)
+                    if any(abs(g - c) > 8 for g, c in zip(got, want)):
+                        wrong.append(f"({x},{y}) {got} not {want}")
+            if wrong:
+                ok = fail(f"{mark}: " + "; ".join(wrong))
+            else:
+                print(f"ok: {mark} shows the GPU app's colours in place")
     for f in out.glob("frame_*.png"):
         f.unlink()
     if keep:

@@ -1,0 +1,17 @@
+[
+  {"t": 6.0, "type": "click", "key": "tool-settings"},
+  {"t": 7.0, "type": "scroll", "key": "settings-body", "dx": 0, "dy": -1500, "dur": 0.3},
+  {"t": 8.5, "type": "mark", "name": "01-slack-before"},
+  {"t": 9.0, "type": "click", "key": "slack-install"},
+  {"t": 9.6, "type": "scroll", "key": "settings-body", "dx": 0, "dy": -600, "dur": 0.2},
+  {"t": 10.5, "type": "mark", "name": "02-slack-installed"},
+  {"t": 11.0, "type": "click", "key": "slack-mcp"},
+  {"t": 11.5, "type": "mark", "name": "03-slack-adding"},
+  {"t": 14.0, "type": "mark", "name": "04-slack-added"},
+  {"t": 14.5, "type": "click", "key": "slack-examples"},
+  {"t": 15.0, "type": "mark", "name": "05-slack-copied"},
+  {"t": 15.5, "type": "key", "name": "l", "ctrl": true, "shift": true},
+  {"t": 16.5, "type": "mark", "name": "06-slack-light"},
+  {"t": 17.5, "type": "key", "name": "q", "ctrl": true},
+  {"t": 20.0, "type": "mark", "name": "99-end"}
+]

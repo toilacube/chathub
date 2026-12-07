@@ -9,6 +9,9 @@
   {"t": 36.0, "type": "mark", "name": "03-web-idle"},
   {"t": 41.0, "type": "key", "name": "\\", "ctrl": true},
   {"t": 46.0, "type": "mark", "name": "04-split-idle"},
-  {"t": 51.0, "type": "key", "name": "q", "ctrl": true},
-  {"t": 56.0, "type": "mark", "name": "99-end"}
+  {"t": 50.5, "type": "key", "name": "\\", "ctrl": true},
+  {"t": 51.0, "type": "click", "x": 32, "y": 142},
+  {"t": 58.0, "type": "mark", "name": "05-gpu-app"},
+  {"t": 63.0, "type": "key", "name": "q", "ctrl": true},
+  {"t": 68.0, "type": "mark", "name": "99-end"}
 ]

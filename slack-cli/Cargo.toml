@@ -1,0 +1,44 @@
+[package]
+name = "slack-cli"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Slack from the terminal, signed in as you: commands, a terminal UI and an MCP server, using the session of a Slack app already signed in on this computer"
+license = "MIT"
+repository = "https://github.com/toilacube/chathub"
+
+# Its own workspace: Chathub's root Cargo.toml is a workspace of its own too, and this crate
+# shares none of its (large) dependencies.
+[workspace]
+
+[[bin]]
+name = "slack-cli"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
+tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha1 = "0.10"
+chrono = "0.4"
+regex = "1"
+unicode-normalization = "0.1"
+uuid = { version = "1", features = ["v4"] }
+ratatui = "0.29"
+crossterm = "0.28"
+unicode-width = "0.2"
+
+[dev-dependencies]
+sha2 = "0.10"
+url = "2"
+
+[profile.release]
+strip = true
+lto = "thin"

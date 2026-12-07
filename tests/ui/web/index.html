@@ -17,6 +17,12 @@
   #field { position: absolute; left: 24px; top: 480px; width: 320px; height: 48px; box-sizing: border-box;
     font: 18px sans-serif; padding: 0 12px; border: 2px solid #2f6fde; border-radius: 10px; }
   #name { position: absolute; left: 24px; bottom: 24px; font: bold 28px sans-serif; color: #2f6fde; }
+  /* Chathub's light or dark choice reaches the page (CDP's emulated prefers-color-scheme). */
+  @media (prefers-color-scheme: dark) {
+    body { background: #16181d; color: #e8e8ea; }
+    #out { background: #23262d; }
+    #field { background: #23262d; color: #e8e8ea; }
+  }
 </style>
 <div class="col">
   <button id="badge" onclick="navigator.setAppBadge(3); log('setAppBadge(3)')">Set badge 3</button>
@@ -39,6 +45,10 @@
   const field = document.getElementById('field');
   field.addEventListener('input', () => console.info('chathub:log:field ' + field.value));
   field.addEventListener('compositionupdate', e => console.info('chathub:log:composing ' + e.data));
+  const dark = matchMedia('(prefers-color-scheme: dark)');
+  const scheme = () => console.info('chathub:log:scheme ' + (dark.matches ? 'dark' : 'light'));
+  dark.addEventListener('change', scheme);
+  scheme();
   log('Notification.permission = ' + Notification.permission);
   log('Notification is shim: ' + (Notification.name === 'ChathubNotification'));
   log('zoom = ' + (document.documentElement.style.zoom || '1'));
@@ -46,7 +56,10 @@
     + ', dpr ' + devicePixelRatio + ', page height ' + document.scrollingElement.scrollHeight), 500));
   function notify() {
     const n = new Notification('Lan', { body: 'Tối nay đi ăn không?' });
-    n.onclick = () => log('notification clicked -> page opened the chat');
+    n.onclick = () => {
+      log('notification clicked -> page opened the chat');
+      console.info('chathub:log:notification clicked');
+    };
     log('new Notification("Lan")');
   }
 </script>

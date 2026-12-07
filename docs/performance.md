@@ -12,7 +12,8 @@ CHATHUB_TEST_SIZE=2048x1152 CHATHUB_TEST_SCALE=1.25 CHATHUB_PERF_FPS=60 \
 ```
 
 Each run writes `tests/ui/shots/perf-<size>-<scale>-<fps>/report.md` and
-`report.json`.
+`report.json`. `CHATHUB_BIN=<binary>` measures another build, for a before and
+after.
 
 ## Setup
 
@@ -22,12 +23,15 @@ Each run writes `tests/ui/shots/perf-<size>-<scale>-<fps>/report.md` and
   60 Hz monitor would at worst; a real window draws only when something
   changed, so idle numbers here are an upper bound).
 - Three web services (the local test page as Messenger, WhatsApp and X) in one
-  Chromium, Telegram and Zalo stand-ins (`foot`), a Slack stand-in that crashes
-  and restarts.
+  Chromium; a Zalo stand-in (`foot`, which draws into shm buffers); a Telegram
+  stand-in that draws on the GPU like the real Telegram, Slack and Zalo
+  (`tests/ui/web/animate.html`, a full-window canvas redrawn every frame, as a
+  Chromium app window of its own); a Slack stand-in that crashes and restarts.
 - A sampler reads `/proc` every 0.25 s: CPU time (user + system) per process,
   and every second PSS (proportional set size: shared pages split between the
   processes that map them), grouped as Chathub's own process, Chromium's
-  processes, and the apps. The harness's fake clipboard helper is left out.
+  processes (the services' Chromium and the Telegram stand-in's, about 20
+  processes), and the apps. The harness's fake clipboard helper is left out.
   CPU is counted per process, so an app that crashes and restarts inside a
   phase is counted too.
 
@@ -35,67 +39,91 @@ The phases of the script:
 
 1. a desktop app on screen, idle (9–16 s);
 2. that app printing as fast as it can (`seq 1 999999999` in foot, 19–27.5 s),
-   a worst case for a desktop app: a full-window redraw every frame;
+   a full-window redraw every frame into shm buffers, which Chathub copies on
+   the CPU;
 3. a web service on screen, idle (31–40 s);
-4. split view, web service and desktop app side by side, idle (43–50 s).
+4. split view, web service and desktop app side by side, idle (43–50 s);
+5. the GPU app on screen, drawing every frame (54–62 s): a full-window
+   dmabuf every frame, as Telegram, Slack or Zalo send while they animate or
+   scroll.
 
 ## Results
 
-CPU is % of one core; memory is mean PSS in the phase.
+CPU is % of one core; memory is mean PSS in the phase. Measured on a busy
+desktop (a VM and other programs running), so a few tenths of a percent are
+noise.
 
 ### 2560×1440 monitor at 1.25× (window 2048×1152 logical), 60 fps
 
-| Phase | Chathub CPU | Chromium CPU | Apps CPU | Chathub PSS | Chromium PSS (10 processes) | Apps PSS |
+| Phase | Chathub CPU | Chromium CPU | Apps CPU | Chathub PSS | Chromium PSS | Apps PSS |
 | --- | --- | --- | --- | --- | --- | --- |
-| Desktop app, idle | 2.4% | 0.4% | 0.0% | 268 MiB | 226 MiB | 68 MiB |
-| Desktop app printing non-stop | 138% | 0.7% | 258% | 310 MiB | 226 MiB | 77 MiB |
-| Web service, idle | 2.6% | 0.2% | 0.0% | 269 MiB | 229 MiB | 77 MiB |
-| Split view, idle | 2.7% | 0.6% | 0.0% | 208 MiB | 229 MiB | 51 MiB |
+| Desktop app, idle | 2.5% | 0.9% | 0.0% | 111 MiB | 472 MiB | 44 MiB |
+| Desktop app printing non-stop | 121% | 0.6% | 266% | 149 MiB | 463 MiB | 54 MiB |
+| Web service, idle | 2.5% | 0.5% | 0.0% | 112 MiB | 444 MiB | 54 MiB |
+| Split view, idle | 2.3% | 0.6% | 0.0% | 68 MiB | 443 MiB | 28 MiB |
+| GPU app drawing every frame | 4.3% | 11.0% | 0.0% | 70 MiB | 447 MiB | 28 MiB |
 
-Frame CPU on the UI thread: p50 0.32 ms, p95 15.1 ms, p99 16.3 ms; 16 frames
-of 3420 over the 16.7 ms budget. Rune counts frames for the whole run, not per
-phase; the slow frames are most likely the printing phase's (at 1200×800 no
-frame comes near the budget). The printing phase varies from run to run with
-how fast `seq` floods the terminal: about 1.4 cores for Chathub in this run,
-about 1.1 in an earlier one.
+Frame CPU on the UI thread: p50 0.33 ms, p95 13.8 ms, p99 14.6 ms; 3 frames
+of 4140 over the 16.7 ms budget. Rune counts frames for the whole run, not per
+phase; the slow frames are the printing phase's (at 1200×800 no frame comes
+near the budget). The printing phase varies from run to run with how fast
+`seq` floods the terminal: 1.1 to 1.4 cores for Chathub.
 
 ### 1200×800 at 1×, 60 fps
 
-| Phase | Chathub CPU | Chromium CPU | Apps CPU | Chathub PSS | Chromium PSS (10 processes) | Apps PSS |
+| Phase | Chathub CPU | Chromium CPU | Apps CPU | Chathub PSS | Chromium PSS | Apps PSS |
 | --- | --- | --- | --- | --- | --- | --- |
-| Desktop app, idle | 2.5% | 0.3% | 0.0% | 70 MiB | 221 MiB | 21 MiB |
-| Desktop app printing non-stop | 9.6% | 0.7% | 200% | 74 MiB | 222 MiB | 26 MiB |
-| Web service, idle | 2.5% | 0.3% | 0.0% | 74 MiB | 225 MiB | 26 MiB |
-| Split view, idle | 2.4% | 0.1% | 0.0% | 72 MiB | 225 MiB | 23 MiB |
+| Desktop app, idle | 2.8% | 0.6% | 0.0% | 48 MiB | 447 MiB | 13 MiB |
+| Desktop app printing non-stop | 10.2% | 0.9% | 191% | 55 MiB | 452 MiB | 18 MiB |
+| Web service, idle | 2.8% | 0.3% | 0.0% | 56 MiB | 415 MiB | 18 MiB |
+| Split view, idle | 2.7% | 0.4% | 0.0% | 53 MiB | 433 MiB | 15 MiB |
+| GPU app drawing every frame | 4.9% | 13.3% | 0.0% | 53 MiB | 439 MiB | 15 MiB |
 
-Frame CPU: p50 0.32 ms, p95 0.91 ms, p99 1.07 ms; none of 3420 frames over
+Frame CPU: p50 0.41 ms, p95 0.94 ms, p99 1.12 ms; none of 4140 frames over
 budget.
 
 ### 1200×800 at 1×, 2 fps
 
 Closer to a real window at rest, which draws only on change:
 
-| Phase | Chathub CPU | Chromium CPU | Apps CPU | Chathub PSS | Chromium PSS (10 processes) | Apps PSS |
+| Phase | Chathub CPU | Chromium CPU | Apps CPU | Chathub PSS | Chromium PSS | Apps PSS |
 | --- | --- | --- | --- | --- | --- | --- |
-| Desktop app, idle | 0.2% | 0.5% | 0.0% | 71 MiB | 224 MiB | 20 MiB |
-| Desktop app printing non-stop | 4.7% | 0.2% | 201% | 74 MiB | 224 MiB | 26 MiB |
-| Web service, idle | 0.2% | 0.6% | 0.0% | 74 MiB | 227 MiB | 25 MiB |
-| Split view, idle | 0.3% | 0.2% | 0.0% | 73 MiB | 228 MiB | 24 MiB |
+| Desktop app, idle | 0.3% | 1.2% | 0.0% | 48 MiB | 462 MiB | 13 MiB |
+| Desktop app printing non-stop | 4.9% | 0.9% | 181% | 59 MiB | 442 MiB | 18 MiB |
+| Web service, idle | 0.3% | 0.7% | 0.0% | 59 MiB | 431 MiB | 18 MiB |
+| Split view, idle | 0.5% | 0.5% | 0.0% | 46 MiB | 432 MiB | 15 MiB |
+| GPU app drawing every frame | 1.0% | 13.6% | 0.0% | 46 MiB | 429 MiB | 15 MiB |
+
+### Before Rune read the apps' GPU buffers (0.4)
+
+The same runs with 0.4's binary, one after the other with the runs above.
+0.4 copied every dmabuf on the CPU, as `CHATHUB_DMABUF_COPY=1` still does:
+
+| Setup | Phase | Chathub CPU 0.4 → now | Chathub PSS 0.4 → now |
+| --- | --- | --- | --- |
+| 2560×1440 at 1.25×, 60 fps | GPU app drawing every frame | 93.8% → 4.3% | 227 → 70 MiB |
+| 2560×1440 at 1.25×, 60 fps | Desktop app, idle | 2.9% → 2.5% | 250 → 111 MiB |
+| 1200×800, 60 fps | GPU app drawing every frame | 9.5% → 4.9% | 70 → 53 MiB |
+| 1200×800, 2 fps | GPU app drawing every frame | 5.0% → 1.0% | 70 → 46 MiB |
+
+At 2560×1440 Rune's frames over budget went from 139 of 4140 to 3, and frame
+CPU p99 from 21.0 to 14.6 ms. Chathub's memory drops in every phase because it
+no longer keeps a CPU copy of each web page's and app's window (peak at
+2560×1440: 320 → 181 MiB).
 
 ### Startup
 
 The harness reads the log about every 0.25 s, so these times are upper bounds.
 With the stand-ins at 60 fps, the compositor listens and the first desktop app
 and web service windows are on screen by 0.27 s after launch, and the first
-page icon reaches the sidebar by 0.79 s (in the 2 fps run: windows by 0.80 s,
-the icon by 1.34 s). Real apps
-take longer to start themselves (Telegram and Slack: a few seconds), which is
-outside Chathub.
+page icon reaches the sidebar by 0.82 s (in the 2 fps run: windows by 0.81 s,
+the icon by 1.37 s). Real apps take longer to start themselves (Telegram and
+Slack: a few seconds), which is outside Chathub.
 
 ### Binary
 
 48 MB stripped. The release profile keeps line tables (`debug = 1`) for
-readable backtraces, which makes the unstripped binary 415 MB; packages strip
+readable backtraces, which makes the unstripped binary 418 MB; packages strip
 it.
 
 ## Web services on real sites
@@ -113,15 +141,17 @@ sight and frees its renderer.
 
 ## Known costs
 
-- **Client buffers are copied on the CPU.** Rune cannot import a client's GPU
-  buffer yet, so every commit copies the whole surface into a Rune image (shm
-  directly, dmabuf through a mapped read) before it is uploaded. An idle app
-  costs nothing, but an app that redraws its whole window every frame at
-  2560×1440 keeps 1–1.4 cores busy in Chathub (the printing phase above),
-  and frames on the UI thread reach 15–16 ms. Copying only the damaged region,
-  and importing dmabufs on the GPU once Rune can, are the planned fixes.
-- **Memory grows with the window size**, because each surface keeps its own
-  copy: about 270 MiB for Chathub at 2560×1440 (310 MiB while an app redraws,
-  339 MiB at peak) against 70–75 MiB at 1200×800.
-- Chromium's own processes stay at about 225–230 MiB for three light pages; real
+- **shm buffers are still copied on the CPU.** An app that draws without the
+  GPU (foot here; XRGB dmabufs too) has every commit copied whole into a Rune
+  image before it is uploaded. An idle app costs nothing, but one that redraws
+  its whole window every frame at 2560×1440 keeps 1.1–1.4 cores busy in
+  Chathub (the printing phase above), and frames on the UI thread reach
+  14–16 ms. Copying only the damaged region is the planned fix. The real
+  Telegram, Slack, Zalo and the web services draw on the GPU, so they take
+  the dmabuf path (the GPU app phase).
+- **Memory grows with the window size**, mostly for shm apps, whose surfaces
+  keep their own copy: about 110 MiB for Chathub at 2560×1440 with foot on
+  screen against about 50 MiB at 1200×800.
+- Chromium's own processes stay at about 225–230 MiB for three light pages
+  (the table's Chromium column adds the Telegram stand-in's Chromium); real
   sites cost more (above).

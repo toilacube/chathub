@@ -44,3 +44,130 @@ jobs:
         env:
           DBUS_SESSION_BUS_ADDRESS: "disabled:"
         run: cargo test --locked
+
+  deb:
+    name: .deb package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libfontconfig1-dev
+
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            slack-cli/target
+          key: deb-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'slack-cli/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: deb-${{ runner.os }}-
+
+      - name: Build
+        run: bin/deb
+
+      # Chathub, and the slack-cli and skill its Settings install from.
+      - name: Contents
+        run: |
+          deb="$(ls target/deb/chathub_*.deb)"
+          dpkg-deb --contents "$deb" | tee contents.txt
+          for f in usr/bin/chathub usr/lib/chathub/slack-cli/slack-cli \
+                   usr/lib/chathub/slack-cli/skills/slack/SKILL.md; do
+            grep -q "\./$f\$" contents.txt || { echo "missing $f" >&2; exit 1; }
+          done
+          dpkg-deb --field "$deb" Depends
+          rm -rf unpacked && dpkg-deb --extract "$deb" unpacked
+          unpacked/usr/lib/chathub/slack-cli/slack-cli --version
+
+      # The package a release attaches: built on the Ubuntu it is for, by CI.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chathub-deb
+          path: target/deb/chathub_*.deb
+          if-no-files-found: error
+          retention-days: 30
+
+  slack-cli:
+    name: slack-cli build and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: slack-cli
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            slack-cli/target
+          key: slack-cli-${{ runner.os }}-${{ hashFiles('slack-cli/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: slack-cli-${{ runner.os }}-
+
+      - name: Build
+        run: cargo build --locked
+
+      # Offline: a synthetic Slack profile and a fake Slack API.
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Clippy
+        run: |
+          rustup component add clippy
+          cargo clippy --locked --all-targets -- -D warnings
+
+  telegram-cli:
+    name: telegram-cli build and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: telegram-cli
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            telegram-cli/target
+          key: telegram-cli-${{ runner.os }}-${{ hashFiles('telegram-cli/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: telegram-cli-${{ runner.os }}-
+
+      - name: Build
+        run: cargo build --locked
+
+      # TDLib is loaded at run time; the tests replace it with a script.
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Clippy
+        run: |
+          rustup component add clippy
+          cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Without TDLib it says where to get it
+        run: |
+          export TELEGRAM_CLI_HOME="$RUNNER_TEMP/tg"
+          ./target/debug/telegram-cli status 2>&1 | tee out.txt || true
+          grep -q "no Telegram app set up" out.txt
+          echo 0123456789abcdef0123456789abcdef | ./target/debug/telegram-cli setup --api-id 1 --api-hash -
+          ./target/debug/telegram-cli status 2>&1 | tee out.txt || true
+          grep -q "TDLib (libtdjson.so) is not installed" out.txt

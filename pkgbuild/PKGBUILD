@@ -1,7 +1,7 @@
 # Builds the Chathub in this checkout (bin/install runs it). Rust comes from rust-toolchain.toml
 # through rustup.
 pkgname=chathub
-pkgver=0.2.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc='Telegram, Slack and Zalo desktop apps with Messenger, WhatsApp and X in one window'
 arch=('x86_64' 'aarch64')
@@ -14,6 +14,7 @@ depends=('chromium' 'wl-clipboard' 'libnotify' 'xdg-utils' 'wayland' 'libxkbcomm
 optdepends=('zalo-linux: the Zalo app, zalo-cli and its Claude Code skills'
             'telegram-desktop: the Telegram app'
             'slack-desktop: the Slack app'
+            'libsecret: slack-cli reading a Slack session kept in the keyring'
             'fcitx5: typing Vietnamese and other input methods in the apps')
 makedepends=('rustup' 'git' 'pkgconf')
 conflicts=('chathub-qt')
@@ -25,17 +26,25 @@ build() {
   cd "$startdir/.."
   export CARGO_TARGET_DIR="$startdir/../target"
   cargo build --release --locked
+  # slack-cli, which Settings' Slack CLI card installs: a crate of its own, with its own target.
+  cd slack-cli
+  CARGO_TARGET_DIR="$startdir/../slack-cli/target" cargo build --release --locked
 }
 
 check() {
   cd "$startdir/.."
   export CARGO_TARGET_DIR="$startdir/../target"
   DBUS_SESSION_BUS_ADDRESS=disabled: cargo test --release --locked
+  cd slack-cli
+  CARGO_TARGET_DIR="$startdir/../slack-cli/target" cargo test --release --locked
 }
 
 package() {
   cd "$startdir/.."
   install -Dm755 target/release/chathub "$pkgdir/usr/bin/chathub"
+  # Where Chathub looks for slack-cli and its skill (see src/clitools.rs).
+  install -Dm755 slack-cli/target/release/slack-cli "$pkgdir/usr/lib/chathub/slack-cli/slack-cli"
+  install -Dm644 slack-cli/skills/slack/SKILL.md "$pkgdir/usr/lib/chathub/slack-cli/skills/slack/SKILL.md"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$startdir/chathub.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/chathub.svg"
   install -Dm644 "$startdir/chathub.desktop" "$pkgdir/usr/share/applications/chathub.desktop"

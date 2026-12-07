@@ -1,0 +1,26 @@
+#!/bin/sh
+# Install telegram-cli for this user, no sudo: ~/.local/bin/telegram-cli (a release build).
+# It needs TDLib's libtdjson.so: bin/build-tdlib builds it into ~/.local/lib.
+# Run it again after changing the code here.
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+
+command -v cargo >/dev/null 2>&1 || { echo "telegram-cli needs Rust (rustup, cargo)" >&2; exit 1; }
+
+(cd "$ROOT" && cargo build --release --locked)
+
+mkdir -p "$HOME/.local/bin"
+install -m 755 "$ROOT/target/release/telegram-cli" "$HOME/.local/bin/telegram-cli.new"
+mv -f "$HOME/.local/bin/telegram-cli.new" "$HOME/.local/bin/telegram-cli"
+# A running background process is the old build: the next command starts the new one.
+"$HOME/.local/bin/telegram-cli" stop >/dev/null 2>&1 || true
+echo "installed $HOME/.local/bin/telegram-cli"
+
+found=
+for p in "${TELEGRAM_CLI_TDJSON:-}" "$HOME/.local/lib/libtdjson.so" /usr/local/lib/libtdjson.so \
+         /usr/lib/libtdjson.so /usr/lib/x86_64-linux-gnu/libtdjson.so; do
+  [ -n "$p" ] && [ -e "$p" ] && { found=$p; break; }
+done
+if [ -z "$found" ]; then
+  echo "note: TDLib (libtdjson.so) is not installed: $ROOT/bin/build-tdlib builds it" >&2
+fi

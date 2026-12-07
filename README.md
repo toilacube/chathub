@@ -27,15 +27,26 @@ How the pieces fit: [docs/architecture.md](docs/architecture.md).
 - Messenger, WhatsApp and X: stay signed in; notifications go to the desktop;
   links open in your browser; downloads go to `~/Downloads`.
 - Unread badges on the sidebar, in the window title and in the tray.
+- Inbox: new messages from every app in one place, by conversation, and
+  `chathub --inbox [--watch] [--json]` for the terminal and Claude Code.
+  Zalo (zalo-cli), Slack (slack-cli) and Telegram (telegram-cli) chats show
+  their history and take replies. [docs/inbox.md](docs/inbox.md).
 - Split view with a draggable divider (`Ctrl+\`).
 - Vietnamese and other fcitx5 input methods in every app and page
   (text-input v3, and v1 for Zalo's Electron 22).
 - Clipboard shared with the desktop both ways, text and images.
 - Sleep for rarely used services. Turn a service off. Do not disturb.
-  Light/dark mode. Zoom per web service. English and Vietnamese UI.
+  Light, dark or follow the desktop, for Chathub and every chat in it (web
+  pages, and Telegram, Slack and Zalo while their own theme follows the
+  system), even when it differs from the desktop. Zoom per web service.
+  English and Vietnamese UI.
 - `chathub --start|--stop|--state telegram|slack|zalo` for scripts.
 - [zalo-cli](#zalo-cli): Zalo from the terminal and from Claude Code, through
   the Zalo in Chathub, set up from Settings.
+- [slack-cli](#slack-cli): Slack from the terminal, a terminal UI and an MCP
+  server, signed in through the Slack app in Chathub.
+- [telegram-cli](#telegram-cli): Telegram from the terminal through TDLib, a
+  Telegram session of its own.
 - [AI agents](#ai-agents): Claude Code and other agents can use Messenger,
   WhatsApp and X in Chathub through agent-browser, when you allow it.
 
@@ -79,6 +90,46 @@ Agents cannot close or resize a service, open tabs, sign you out or take a
 service to another site. Details, the safety model and a Claude Code skill:
 [docs/agents.md](docs/agents.md).
 
+## slack-cli
+
+[`slack-cli/`](slack-cli/README.md) is Slack from the terminal, as you, in
+every workspace the Slack app is signed in to: read, search, send, reply,
+edit, react, files, schedule, drafts, Later, reminders, status, channels, a
+terminal UI (`slack-cli tui`) and an MCP server (`slack-cli mcp`). It uses the
+Slack app's own session, so there is nothing to install in the workspace.
+
+Chathub's packages bring slack-cli and its `slack` skill
+(`/usr/lib/chathub/slack-cli`). **Settings → Slack CLI** shows whether they
+and the MCP server are there and who slack-cli is signed in as, and sets them
+up like the Zalo CLI card: a `~/.local/bin/slack-cli` link (unless a
+slack-cli is on `PATH` already), the skill linked into each Claude Code config
+dir, and `claude mcp add --scope user slack -- slack-cli mcp` for each.
+
+```sh
+slack-cli/bin/install            # from a checkout: build, ~/.local/bin/slack-cli, the skill
+slack-cli unread                 # what is unread, mentions first
+slack-cli read '#general' --since 1d
+slack-cli reply '<message link>' 'ok, em xem'
+slack-cli tui
+```
+
+## telegram-cli
+
+[`telegram-cli/`](telegram-cli/README.md) is Telegram from the terminal, as
+you, through [TDLib](https://core.telegram.org/tdlib): list chats, read one,
+watch every new message, send a text. It signs in as a Telegram session of its
+own (it shows under Telegram's Settings → Devices), with an `api_id` from
+<https://my.telegram.org>. The inbox uses it for Telegram's history and
+replies. Chathub's packages do not bring it yet:
+
+```sh
+telegram-cli/bin/build-tdlib     # TDLib's libtdjson.so into ~/.local/lib
+telegram-cli/bin/install         # ~/.local/bin/telegram-cli
+telegram-cli setup --api-id <id> --api-hash -
+telegram-cli login
+telegram-cli read me -n 10       # Saved Messages
+```
+
 ## Supported
 
 | | |
@@ -97,6 +148,8 @@ service to another site. Details, the safety model and a Claude Code skill:
 | Unit tests | ✅ | ✅ |
 | Headless UI scenarios: smoke (en, vi), sleep, fit, input, ime-v1 | ✅ | ✅ (Chromium snap) |
 | Settings → Zalo CLI (headless `zalo` scenario, stand-in zalo-linux and `claude`) | ✅ | not tested |
+| Settings → Slack CLI (headless `slack` scenario, stand-in slack-cli and `claude`) | ✅ | not tested |
+| Light/dark different from the desktop (headless `appearance` scenario; real Telegram and X switching live, headless) | ✅ | not tested |
 | AI agents (headless `agents` scenario; agent-browser 0.45 on the test pages) | ✅ | not tested |
 | Telegram, Slack, Zalo inside the window | ✅ daily use | ✅ Telegram and Slack snaps, first screen |
 | Web services, badges, notifications, links, downloads | ✅ daily use | ✅ headless |
@@ -106,10 +159,49 @@ service to another site. Details, the safety model and a Claude Code skill:
 | Package | ✅ `bin/install` (pacman) | ✅ `.deb` installed with apt |
 | Several monitors with different scales | ✅ | not tested |
 
-What each scenario checks: [docs/testing.md](docs/testing.md). CPU, memory
-and frame times: [docs/performance.md](docs/performance.md) (at rest about
-2.5% of one core and 270 MiB for Chathub, 230 MiB for Chromium with three
-services).
+What each scenario checks: [docs/testing.md](docs/testing.md).
+
+## Performance
+
+Measured on the developer's desktop: Intel Core Ultra 5 250K Plus with its
+integrated GPU (Arrow Lake), 62 GiB of RAM, Arch Linux (Omarchy) on
+Hyprland, a 2560×1440 monitor at 1.25×, Chathub drawing at 60 fps. Three web
+services and stand-ins for the desktop apps (`tests/ui/run.py perf`):
+
+| What is on screen | Chathub CPU | Chathub memory (PSS) |
+| --- | --- | --- |
+| A desktop app or web service, idle | 2.5% of one core | 110 MiB |
+| Split view, idle | 2.3% | 68 MiB |
+| A GPU app (Telegram, Slack, Zalo, a web page) redrawing its whole window every frame | 4.3% | 70 MiB |
+| A terminal (`foot`) printing non-stop, its whole window every frame | 1.2 cores | 149 MiB |
+
+Chromium adds about 230 MiB for three light pages (real sites cost more), and
+each desktop app its own usual cost. At rest a real window draws only when
+something changes, so idle costs less than this. Details, other sizes and
+how to rerun: [docs/performance.md](docs/performance.md).
+
+### In daily use
+
+The same machine with everything signed in and open: Messenger, WhatsApp and
+X on their real sites, Telegram, Slack and Zalo, and the inbox's slack-cli,
+telegram-cli and zalo-cli. Chathub 0.4.0 in its window on a 1920×1080
+monitor, mostly at rest, sampled for 60 s after 1 h 45 min of running:
+
+| Part | Processes | CPU (% of one core) | Memory (PSS) |
+| --- | --- | --- | --- |
+| Web services (one Chromium) | 16 | 8.6% | 1114 MiB |
+| Zalo | 11 | 0.4% | 603 MiB |
+| Telegram | 1 | 0.0% | 559 MiB |
+| Slack | 8 | 0.2% | 496 MiB |
+| Chathub itself | 1 | 3.5% | 203 MiB |
+| Inbox CLIs | 4 | 0.0% | 88 MiB |
+| **Total** | **42** | **12.7%** | **about 3 GiB** |
+
+Nearly all of it is the services themselves, each about what it costs on its
+own. Chathub's share is under a tenth of the memory. Versions after 0.4.0
+stop keeping a CPU copy of the apps' GPU windows, so Chathub's own memory
+drops further (at 2560×1440, about 250 → 110 MiB at rest in the `perf`
+scenario).
 
 ## Install
 

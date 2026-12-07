@@ -2,17 +2,78 @@
 
 ## Unreleased
 
-- Settings → Zalo CLI, as in the Qt app: whether zalo-cli, its Claude Code
-  skills and its MCP server are there, and buttons that install them and copy
-  example commands. 0.2.0 had left it out.
+- The apps' GPU buffers are no longer copied on the CPU: Rune reads a linear
+  ARGB8888 dmabuf (Telegram, Slack, Zalo, the web services) on its own GPU.
+  With a GPU app redrawing its whole window every frame on a 2560×1440 monitor
+  at 1.25×, Chathub went from about 0.9 core to under 0.05, and its memory
+  from about 225 to 70 MiB ([docs/performance.md](docs/performance.md)).
+  shm apps (`foot`) and XRGB buffers are still copied on the CPU, and so is
+  everything when Rune draws on another GPU or cannot read a buffer;
+  `CHATHUB_DMABUF_COPY=1` brings back the old copy.
+
 - Settings → AI agents: when allowed, agent-browser and other DevTools clients
   use Messenger, WhatsApp and X in Chathub's Chromium, on a local address with
   a secret that `chathub --cdp-url` prints. Off by default; closing the
   browser or a service, new tabs, resizing, clearing cookies and leaving a
   service's site are refused ([docs/agents.md](docs/agents.md)). A Claude Code
   skill in `skills/chathub-web`.
+
 - `CLAUDE.md`: work happens in the Rust app; the Qt app in `legacy/` is
   reference only.
+
+## 0.4.0 (2026-12-07)
+
+- Inbox, step 3: Telegram through a new `telegram-cli` (TDLib, a Telegram
+  session of its own with your `api_id`; [telegram-cli/README.md](telegram-cli/README.md)).
+  The inbox's `telegram-cli` adapter sees every Telegram message with its chat
+  id, reads a chat's last 50 messages and replies from the inbox. Without
+  telegram-cli set up Telegram keeps its desktop notifications.
+
+- Inbox, step 2: conversations, history and replies. The inbox lists one row
+  per chat with its unread count; a chat shows its messages, read back from
+  the service where its adapter can (the last 50), and has a reply field
+  where it can send (Enter sends, Shift+Enter for a new line). Zalo through
+  zalo-cli (`read`, `send`); Slack through a new `slack-cli` adapter
+  (`slack-cli --json watch`, `read`, `send`) that sees every message of every
+  signed-in workspace, and falls back to Slack's desktop notifications when
+  slack-cli cannot watch. Adapters add history and reply with `Actions`
+  ([docs/inbox.md](docs/inbox.md)).
+
+- Inbox, step 1 (spike): new messages from every service in one list (the
+  inbox button in the sidebar) and in `chathub --inbox [--watch] [--json]`.
+  Each service is watched by an adapter: the pages' notifications for
+  Messenger, WhatsApp and X; the desktop notifications Telegram, Slack and
+  Zalo send through Chathub's bus proxy; `zalo-cli watch` for Zalo when Zalo
+  runs.
+  Settings → Services → Inbox turns a service off in it. Read only for now;
+  [docs/inbox.md](docs/inbox.md) describes the adapters and how to add one.
+
+## 0.3.0 (2026-12-07)
+
+- Settings → Appearance: System, Light or Dark, and it may differ from the
+  desktop. The choice reaches the web pages (`prefers-color-scheme`) and
+  Telegram, Slack, Zalo and Chromium (a session bus proxy that gives them
+  Chathub's color scheme), all live. System follows the desktop's portal as it
+  changes. An old `lightMode=true` reads as Light.
+
+- Settings → Zalo CLI, as in the Qt app: whether zalo-cli, its Claude Code
+  skills and its MCP server are there, and buttons that install them and copy
+  example commands. 0.2.0 had left it out.
+
+- `slack-cli/`: Slack from the terminal, in Rust (it replaces the Node
+  slack-cli). The old commands, plus replies, edit, delete, reactions, pins,
+  mark read, file download, scheduled messages, drafts, Later, reminders,
+  mentions, followed threads, status, presence, notification pause, people,
+  profiles, channel management, a terminal UI and an MCP server.
+
+- Settings → Slack CLI, beside Zalo CLI: the packages (pacman and .deb) bring
+  slack-cli and its `slack` skill, and the card installs them (a link in
+  `~/.local/bin`, the skill in every Claude Code config dir), adds
+  `slack-cli mcp` to Claude Code, copies example commands, and shows who
+  slack-cli is signed in as.
+
+- CI builds the `.deb` on Ubuntu 24.04, checks what is in it, and keeps it for
+  the release.
 
 ## 0.2.0 (2026-12-06)
 
