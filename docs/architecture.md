@@ -51,7 +51,7 @@ clients of the compositor (socket chathub-rune-$USER)
 | `src/status.rs` | Status lines for the services (starting, crashed, missing) |
 | `src/ini.rs` | The settings file |
 | `src/clitools.rs` | Settings → Zalo CLI and Slack CLI: finds and installs zalo-cli / slack-cli, their Claude Code skills and MCP servers; asks slack-cli who it is signed in as |
-| `src/inbox/` | The inbox: the `Adapter` trait, one adapter per way of watching (`dbus.rs`, `zalo.rs`, the pages' notifications), the feed file and `chathub --inbox` (`cli.rs`). See [inbox.md](inbox.md) |
+| `src/inbox/` | The inbox: the `Adapter` trait, one adapter per way of watching (`dbus.rs`, `zalo.rs`, `slack.rs`, the pages' notifications), history and reply through `Actions`, the feed file and `chathub --inbox` (`cli.rs`). See [inbox.md](inbox.md) |
 | `inject/` | Scripts added to every web page: `badge.js` (unread counts), `notify-shim.js` (notifications) |
 
 ## The compositor

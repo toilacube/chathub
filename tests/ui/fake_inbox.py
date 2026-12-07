@@ -9,10 +9,19 @@
                                           Chromium and Chathub would, and one as a Slack outside
                                           Chathub straight to <bus address>
   fake_inbox.py zalo-cli <tmp> watch --json   two messages, as zalo-cli watch --json prints them
+  fake_inbox.py zalo-cli <tmp> read g42 -n N --json   the chat's history, with what was sent,
+                                          after 2 s
+  fake_inbox.py zalo-cli <tmp> send g42 -     takes the text on stdin
+  fake_inbox.py slack-cli <tmp> --json watch  one message in dsAI's #dev, a second after Zalo's
+  fake_inbox.py slack-cli <tmp> -w dsAI --json read C42 -n N
+  fake_inbox.py slack-cli <tmp> -w dsAI send C42 -   takes the text on stdin; one with FAIL in it
+                                          fails as Slack's not_in_channel would
+  fake_inbox.py slack-out <tmp> ...       a slack-cli that is not signed in: says so and exits
 
-Each run of zalo-cli is written to <tmp>/inbox-calls. `<tmp>` also puts the test's directory in
-the command line, so a stand-in left running shows up as left behind. The bus roles need
-PyGObject (python3-gi).
+Each run of zalo-cli and slack-cli is written to <tmp>/inbox-calls, each text sent to
+<tmp>/sent (JSON lines). Nothing is read from or sent to a real Zalo or Slack. `<tmp>` also puts
+the test's directory in the command line, so a stand-in left running shows up as left behind.
+The bus roles need PyGObject (python3-gi).
 """
 
 import json
@@ -20,6 +29,7 @@ import os
 import signal
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 role, tmp, args = sys.argv[1], Path(sys.argv[2]), sys.argv[3:]
@@ -31,18 +41,92 @@ def say(obj):
     print(json.dumps(obj, ensure_ascii=False), flush=True)
 
 
-if role == "zalo-cli":
+def log_call():
+    env = " ".join(f"{k}={os.environ.get(k)}" for k in ("ZALO_AUTOSTART", "ZALO_CHATHUB")
+                   if role == "zalo-cli")
     with open(tmp / "inbox-calls", "a") as f:
-        f.write(f"{role} {' '.join(args)} ZALO_AUTOSTART={os.environ.get('ZALO_AUTOSTART')}\n")
-    assert args == ["watch", "--json"], args
-    time.sleep(4)
-    say({"id": "7001", "cliMsgId": "c-7001", "conversation": {"id": "g42", "name": "Gia đình"},
-         "from": "u9", "fromName": "Hà", "time": "2026-12-07T03:04:05.000Z", "type": "text",
-         "text": "Tối nay về ăn cơm nhé"})
-    say({"id": "7002", "conversation": {"id": "g42", "name": "Gia đình"}, "from": "me",
-         "time": "2026-12-07T03:05:00.000Z", "type": "text", "text": "Dạ"})
-    time.sleep(600)
-    sys.exit(0)
+        f.write(f"{role} {' '.join(args)} {env}".rstrip() + "\n")
+
+
+def sent(service, chat):
+    """What was sent to the chat so far, as (time, text)."""
+    p = tmp / "sent"
+    rows = [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
+    return [(r["time"], r["text"]) for r in rows if r["service"] == service and r["chat"] == chat]
+
+
+def keep(service, chat, text):
+    """A send that went: kept in <tmp>/sent, so the next read has it."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    with open(tmp / "sent", "a") as f:
+        f.write(json.dumps({"service": service, "chat": chat, "text": text, "time": now},
+                           ensure_ascii=False) + "\n")
+
+
+ZALO_CHAT = {"id": "g42", "name": "Gia đình"}
+ZALO_NEW = [
+    {"id": "7001", "cliMsgId": "c-7001", "from": "u9", "fromName": "Hà",
+     "time": "2026-12-07T03:04:05.000Z", "type": "text", "text": "Tối nay về ăn cơm nhé"},
+    {"id": "7002", "from": "me", "time": "2026-12-07T03:05:00.000Z", "type": "text", "text": "Dạ"},
+]
+SLACK_CHAT = {"id": "C42", "name": "#dev"}
+SLACK_NEW = {"ts": "1796613000.000100", "time": "2026-12-07T03:10:00.000Z", "from": "U9",
+             "fromName": "Bình", "text": "deploy xong chưa anh?"}
+
+if role == "zalo-cli":
+    log_call()
+    if args == ["watch", "--json"]:
+        time.sleep(4)
+        for m in ZALO_NEW:
+            say({**m, "conversation": ZALO_CHAT})
+        time.sleep(600)
+        sys.exit(0)
+    if args[:2] == ["read", "g42"] and args[-1] == "--json":
+        # Slow, as over a slow network: the test picks another chat before the answer.
+        time.sleep(2)
+        older = [{"id": "6990", "from": "u9", "fromName": "Hà", "time": "2026-12-07T01:00:00.000Z",
+                  "type": "text", "text": "Con nhớ mua rau nhé"},
+                 {"id": "6991", "from": "me", "time": "2026-12-07T01:02:00.000Z", "type": "photo",
+                  "fileName": "rau.jpg", "text": "rau.jpg"}]
+        mine = [{"id": f"s{i}", "from": "me", "time": t, "type": "text", "text": x}
+                for i, (t, x) in enumerate(sent("zalo", "g42"))]
+        say({"conversation": {**ZALO_CHAT, "isGroup": True}, "messages": older + ZALO_NEW + mine,
+             "hasMore": True})
+        sys.exit(0)
+    if args == ["send", "g42", "-"]:
+        keep("zalo", "g42", sys.stdin.read())
+        print("sent to Gia đình")
+        sys.exit(0)
+    sys.exit(f"zalo-cli stand-in: unexpected {args}")
+
+if role == "slack-out":
+    log_call()
+    sys.exit("not signed in to Slack on this computer: sign in in the Slack app (slack-cli login)")
+
+if role == "slack-cli":
+    log_call()
+    if args == ["--json", "watch"]:
+        time.sleep(5)
+        say({**SLACK_NEW, "workspace": "dsAI", "chat": SLACK_CHAT})
+        time.sleep(600)
+        sys.exit(0)
+    if args[:5] == ["-w", "dsAI", "--json", "read", "C42"]:
+        older = {"ts": "1796612000.000100", "time": "2026-12-07T02:53:20.000Z", "from": "me",
+                 "fromName": "me", "text": "Anh deploy lúc 10h nhé", "replies": 1}
+        mine = [{"ts": f"1796613100.00{i:04d}", "time": t, "from": "me", "fromName": "me", "text": x}
+                for i, (t, x) in enumerate(sent("slack", "C42"))]
+        say({"workspace": "dsAI", "chat": {**SLACK_CHAT, "kind": "channel"}, "thread": None,
+             "messages": [older, SLACK_NEW] + mine, "hasMore": False})
+        sys.exit(0)
+    if args == ["-w", "dsAI", "send", "C42", "-"]:
+        text = sys.stdin.read()
+        if "FAIL" in text:
+            print("sending to #dev", flush=True)
+            sys.exit("error: not_in_channel")
+        keep("slack", "C42", text)
+        print(f"sent to #dev in dsAI ({len(text)} characters)")
+        sys.exit(0)
+    sys.exit(f"slack-cli stand-in: unexpected {args}")
 
 import gi  # noqa: E402
 

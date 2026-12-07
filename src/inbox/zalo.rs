@@ -6,10 +6,14 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::{Adapter, Caps, Chat, Event, Message, Open, Sink, Watcher, parse_iso_ms};
+use super::{
+    Actions, Adapter, CLI_TIMEOUT, Caps, Chat, Event, Message, Open, Sink, Watcher, find_in_path,
+    parse_iso_ms, run, run_send,
+};
 
 pub struct ZaloCli {
     program: Option<PathBuf>,
@@ -74,17 +78,62 @@ impl Adapter for ZaloCli {
             w.stop();
         }
     }
+    fn actions(&self) -> Option<Arc<dyn Actions>> {
+        Some(Arc::new(ZaloActions {
+            program: self.program.clone(),
+        }))
+    }
 }
 
-/// In PATH, or in ~/.local/bin where zalo-linux and Settings → Zalo CLI put it (a Chathub started
-/// from the app launcher may not have it in PATH).
-fn find_in_path(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let local = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin"));
-    std::env::split_paths(&path)
-        .chain(local)
-        .map(|d| d.join(program))
-        .find(|p| p.is_file())
+/// `zalo-cli read` and `zalo-cli send`, on a chat by its id. Like the watch, they never start
+/// Zalo: with Zalo off they fail and say so.
+struct ZaloActions {
+    program: Option<PathBuf>,
+}
+
+impl ZaloActions {
+    fn command(&self) -> Result<Command, String> {
+        let program = self
+            .program
+            .clone()
+            .or_else(|| find_in_path("zalo-cli"))
+            .ok_or("zalo-cli is not installed")?;
+        let mut cmd = Command::new(program);
+        cmd.env("ZALO_AUTOSTART", "0").env("ZALO_CHATHUB", "0");
+        Ok(cmd)
+    }
+}
+
+impl Actions for ZaloActions {
+    fn history(&self, chat: &str, n: usize) -> Result<Vec<Message>, String> {
+        let mut cmd = self.command()?;
+        cmd.args(["read", chat, "-n", &n.to_string(), "--json"]);
+        let out = run(cmd, None, CLI_TIMEOUT)?;
+        let v: Value = serde_json::from_str(&out).map_err(|e| format!("zalo-cli read: {e}"))?;
+        Ok(read_messages(&v))
+    }
+
+    fn send(&self, chat: &str, text: &str) -> Result<(), String> {
+        let mut cmd = self.command()?;
+        // "-": the text from stdin, so it keeps its lines and nothing in it reads as an option.
+        cmd.args(["send", chat, "-"]);
+        run_send(cmd, text, CLI_TIMEOUT)
+    }
+}
+
+/// What `zalo-cli read --json` prints: the conversation, then its messages oldest first.
+pub fn read_messages(v: &Value) -> Vec<Message> {
+    let conv = &v["conversation"];
+    v["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let mut m = m.clone();
+            m["conversation"] = conv.clone();
+            message(&m)
+        })
+        .collect()
 }
 
 /// One line of `zalo-cli watch --json`.
@@ -181,5 +230,27 @@ mod tests {
             ("7002", "[photo: a.jpg]")
         );
         assert!(m.outgoing && m.sender.is_none());
+    }
+
+    #[test]
+    fn reads_a_chat_read_back() {
+        let v: Value = serde_json::from_str(
+            r#"{"conversation":{"id":"g42","name":"Nhóm Dev","isGroup":true},"hasMore":true,
+                "messages":[
+                 {"id":"7001","cliMsgId":"c1","time":"2026-12-07T03:04:05.000Z","from":"u9",
+                  "fromName":"Bình","type":"text","text":"deploy xong"},
+                 {"id":"7003","time":"2026-12-07T03:06:00.000Z","from":"me","type":"text",
+                  "text":"ok"}]}"#,
+        )
+        .unwrap();
+        let ms = read_messages(&v);
+        assert_eq!(ms.len(), 2);
+        // The key a watch line of the same message has: shown once.
+        assert_eq!(ms[0].key, "c1");
+        assert_eq!(ms[0].chat.id.as_deref(), Some("g42"));
+        assert_eq!(ms[0].chat.name, "Nhóm Dev");
+        assert_eq!(ms[0].sender.as_deref(), Some("Bình"));
+        assert!(ms[1].outgoing && ms[1].key == "7003");
+        assert!(read_messages(&serde_json::json!({"error": "x"})).is_empty());
     }
 }

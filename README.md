@@ -27,9 +27,10 @@ How the pieces fit: [docs/architecture.md](docs/architecture.md).
 - Messenger, WhatsApp and X: stay signed in; notifications go to the desktop;
   links open in your browser; downloads go to `~/Downloads`.
 - Unread badges on the sidebar, in the window title and in the tray.
-- Inbox (first step): new messages from every app in one list, and
+- Inbox: new messages from every app in one place, by conversation, and
   `chathub --inbox [--watch] [--json]` for the terminal and Claude Code.
-  Read only for now. [docs/inbox.md](docs/inbox.md).
+  Zalo (zalo-cli) and Slack (slack-cli) chats show their history and take
+  replies. [docs/inbox.md](docs/inbox.md).
 - Split view with a draggable divider (`Ctrl+\`).
 - Vietnamese and other fcitx5 input methods in every app and page
   (text-input v3, and v1 for Zalo's Electron 22).

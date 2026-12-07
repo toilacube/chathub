@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Inbox, step 2: conversations, history and replies. The inbox lists one row
+  per chat with its unread count; a chat shows its messages, read back from
+  the service where its adapter can (the last 50), and has a reply field
+  where it can send (Enter sends, Shift+Enter for a new line). Zalo through
+  zalo-cli (`read`, `send`); Slack through a new `slack-cli` adapter
+  (`slack-cli --json watch`, `read`, `send`) that sees every message of every
+  signed-in workspace, and falls back to Slack's desktop notifications when
+  slack-cli cannot watch. Adapters add history and reply with `Actions`
+  ([docs/inbox.md](docs/inbox.md)).
+
 - Inbox, step 1 (spike): new messages from every service in one list (the
   inbox button in the sidebar) and in `chathub --inbox [--watch] [--json]`.
   Each service is watched by an adapter: the pages' notifications for

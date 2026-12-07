@@ -11,7 +11,8 @@
 //! | --- | --- | --- | --- |
 //! | `web-notify` | messenger, whatsapp, x | 10 | the page's notifications, from `inject/notify-shim.js` (`Hub::on_web`) |
 //! | `desktop-notify` | telegram, slack, zalo | 10 | the apps' desktop notifications, heard by Chathub's bus proxy (`dbus.rs`) |
-//! | `zalo-cli` | zalo | 50 | `zalo-cli watch --json` (`zalo.rs`) |
+//! | `zalo-cli` | zalo | 50 | `zalo-cli watch --json`; history and reply (`zalo.rs`) |
+//! | `slack-cli` | slack | 50 | `slack-cli --json watch`; history and reply (`slack.rs`) |
 //!
 //! A port of a service to a real API (Telegram over TDLib, Slack's Web API) is one more adapter
 //! with a higher priority: nothing else changes.
@@ -22,6 +23,7 @@
 
 pub mod cli;
 pub mod dbus;
+pub mod slack;
 pub mod zalo;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -76,8 +78,8 @@ pub struct Message {
     pub open: Open,
 }
 
-/// What an adapter can do. Only `watch` is used today; the others say what a later step may
-/// build on (reply from the inbox, read back history, open the exact chat).
+/// What an adapter can do. `history` and `reply` come with `Adapter::actions`; the inbox shows a
+/// chat's history and a reply field only where they are true and the chat has an id.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Caps {
     /// Messages carry a chat id, not only a name.
@@ -114,6 +116,226 @@ pub trait Adapter: Send {
     fn caps(&self) -> Caps;
     fn start(&mut self, sink: Sink);
     fn stop(&mut self) {}
+    /// What it can do for one chat (read back, reply), when its `caps` say so.
+    fn actions(&self) -> Option<Arc<dyn Actions>> {
+        None
+    }
+}
+
+/// An adapter's work on one chat, by the chat's id (`Chat::id` of its messages). Each call
+/// blocks until done, so the inbox makes it on a thread of its own.
+pub trait Actions: Send + Sync {
+    /// The last `n` messages of the chat, oldest first.
+    fn history(&self, chat: &str, n: usize) -> Result<Vec<Message>, String>;
+    /// Sends `text` (maybe several lines) to the chat; Ok once the service took it.
+    fn send(&self, chat: &str, text: &str) -> Result<(), String>;
+}
+
+/// In PATH, or in ~/.local/bin where zalo-linux and Settings → Zalo CLI / Slack CLI put the tools
+/// (a Chathub started from the app launcher may not have it in PATH).
+pub fn find_in_path(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let local = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin"));
+    std::env::split_paths(&path)
+        .chain(local)
+        .map(|d| d.join(program))
+        .find(|p| p.is_file())
+}
+
+/// How long a CLI's read or send may take before it counts as failed.
+pub const CLI_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a helper asked to stop (SIGTERM) has before it is killed.
+const GRACE: Duration = Duration::from_secs(2);
+
+/// Runs a helper to the end, with `stdin` written to it: its output, or why it failed (the last
+/// line it printed, on stderr or else stdout, as zalo-cli and slack-cli report errors).
+///
+/// It runs in a process group of its own, so a helper past `timeout` is stopped with whatever it
+/// started (a shell wrapper's child): SIGTERM, then SIGKILL after `GRACE`; what it left holding
+/// the pipes after it exited gets SIGKILL after `GRACE`. The group's id is the helper's pid, and
+/// the helper is reaped only after the last signal (its exit is seen with `WNOWAIT`), so the
+/// kernel cannot have given that id to anyone else. The input is written and the output read on
+/// threads of their own, so neither side can fill a pipe and stall the other.
+pub fn run(cmd: Command, stdin: Option<&str>, timeout: Duration) -> Result<String, String> {
+    run_helper(cmd, stdin, timeout).map_err(|e| match e {
+        Failed::Said(e) => e,
+        Failed::TimedOut => format!("no answer in {} s", timeout.as_secs()),
+    })
+}
+
+/// `run` for a send: one stopped for taking too long may have gone before it was, and the user
+/// must look in the chat before sending again.
+pub fn run_send(cmd: Command, text: &str, timeout: Duration) -> Result<(), String> {
+    run_helper(cmd, Some(text), timeout)
+        .map(|_| ())
+        .map_err(|e| match e {
+            Failed::Said(e) => e,
+            Failed::TimedOut => format!(
+                "no answer in {} s; it may or may not have gone, look in the chat before \
+                 sending again",
+                timeout.as_secs()
+            ),
+        })
+}
+
+enum Failed {
+    Said(String),
+    TimedOut,
+}
+
+fn run_helper(mut cmd: Command, stdin: Option<&str>, timeout: Duration) -> Result<String, Failed> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    cmd.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .process_group(0);
+    crate::supervisor::die_with_parent(&mut cmd);
+    let mut child = cmd.spawn().map_err(|e| Failed::Said(e.to_string()))?;
+    let group = child.id() as i32;
+    let signal = |sig| {
+        // SAFETY: kill(2) on the group our child leads; it is not reaped before the last call,
+        // so its pid (> 0, the group's id) is still ours.
+        unsafe { libc::kill(-group, sig) };
+    };
+    // Whether it exited, leaving it unreaped.
+    let exited = || -> std::io::Result<bool> {
+        // SAFETY: a zeroed siginfo_t is valid; waitid only writes to it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        // SAFETY: waitid(2) on our own child.
+        if unsafe { libc::waitid(libc::P_PID, group as libc::id_t, &mut info, flags) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: waitid filled it in; si_pid is 0 when the child has not exited.
+        Ok(unsafe { info.si_pid() } != 0)
+    };
+    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        let text = text.to_string();
+        let _ = std::thread::Builder::new()
+            .name("inbox-run-stdin".into())
+            .spawn(move || {
+                let _ = pipe.write_all(text.as_bytes());
+            });
+    }
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("inbox-run-output".into())
+            .spawn(move || {
+                let mut buf = Vec::new();
+                if let Some(mut p) = pipe {
+                    let _ = p.read_to_end(&mut buf);
+                }
+                let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+            });
+        rx
+    };
+    let stdout = read(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = read(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+
+    let started = std::time::Instant::now();
+    let mut timed_out = false;
+    loop {
+        match exited() {
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(_) => {
+                // Cannot tell: stop it rather than wait on it for ever below.
+                signal(libc::SIGKILL);
+                break;
+            }
+        }
+        let waited = started.elapsed();
+        if waited > timeout + GRACE {
+            signal(libc::SIGKILL);
+            break;
+        }
+        if waited > timeout && !timed_out {
+            timed_out = true;
+            signal(libc::SIGTERM);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // What it left behind still holding the pipes is stopped too, after a moment.
+    let collect = |rx: std::sync::mpsc::Receiver<String>| {
+        rx.recv_timeout(GRACE).or_else(|_| {
+            signal(libc::SIGKILL);
+            rx.recv_timeout(GRACE)
+        })
+    };
+    let stdout = collect(stdout).unwrap_or_default();
+    let stderr = collect(stderr).unwrap_or_default();
+    let status = child.wait().map_err(|e| Failed::Said(e.to_string()));
+    if timed_out {
+        return Err(Failed::TimedOut);
+    }
+    let status = status?;
+    if status.success() {
+        return Ok(stdout);
+    }
+    let last = |s: &str| {
+        s.lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(str::to_string)
+    };
+    Err(Failed::Said(
+        last(&stderr)
+            .or_else(|| last(&stdout))
+            .unwrap_or_else(|| format!("exited ({status})")),
+    ))
+}
+
+/// A chat as the inbox lists it: its newest message, and how to tell its messages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conversation {
+    /// `service` and the chat's id (or its name when the adapter has no id): see `convo_key`.
+    pub key: String,
+    pub service: String,
+    pub adapter: &'static str,
+    pub chat: Chat,
+    pub last: Message,
+    /// Incoming messages since the inbox was last looked at.
+    pub unseen: u32,
+}
+
+/// Which conversation a message belongs to.
+pub fn convo_key(m: &Message) -> String {
+    match &m.chat.id {
+        Some(id) => format!("{}\u{1f}{}\u{1f}{id}", m.service, m.adapter),
+        None => format!("{}\u{1f}\u{1f}{}", m.service, m.chat.name),
+    }
+}
+
+/// A conversation as the inbox shows it: what the adapter read back and what came in since,
+/// each message once, oldest first.
+pub fn merge(history: &[Message], live: Vec<Message>) -> Vec<Message> {
+    let mut seen: HashSet<(&'static str, String)> = HashSet::new();
+    let mut all: Vec<Message> = history
+        .iter()
+        .cloned()
+        .chain(live)
+        .filter(|m| seen.insert((m.adapter, m.key.clone())))
+        .collect();
+    all.sort_by_key(|m| m.at_ms);
+    all
 }
 
 /// The page notifications Chathub already gets from every web service. Chathub itself feeds it
@@ -194,6 +416,8 @@ pub struct Inbox {
     feed_lines: usize,
     /// Messages since the inbox was last looked at.
     pub unseen: u32,
+    /// Incoming messages per conversation since it was last opened.
+    unread: HashMap<String, u32>,
 }
 
 impl Inbox {
@@ -221,6 +445,7 @@ impl Inbox {
             status,
             feed_lines: 0,
             unseen: 0,
+            unread: HashMap::new(),
         };
         inbox.load();
         inbox
@@ -251,6 +476,18 @@ impl Inbox {
             return;
         }
         self.muted.insert(service.to_string());
+        // The badge counts the newest incoming messages; those of this service leave it.
+        let gone = self
+            .messages
+            .iter()
+            .rev()
+            .filter(|m| !m.outgoing)
+            .take(self.unseen as usize)
+            .filter(|m| m.service == service)
+            .count() as u32;
+        self.unseen -= gone;
+        let prefix = format!("{service}\u{1f}");
+        self.unread.retain(|k, _| !k.starts_with(&prefix));
         let before = self.messages.len();
         self.messages.retain(|m| m.service != service);
         if self.messages.len() != before {
@@ -279,6 +516,54 @@ impl Inbox {
 
     pub fn len(&self) -> usize {
         self.messages.len()
+    }
+
+    /// One row per chat, the newest first.
+    pub fn conversations(&self) -> Vec<Conversation> {
+        let mut out: Vec<Conversation> = Vec::new();
+        let mut at: HashMap<String, usize> = HashMap::new();
+        for m in self.messages.iter().rev() {
+            let key = convo_key(m);
+            if at.contains_key(&key) {
+                continue;
+            }
+            at.insert(key.clone(), out.len());
+            out.push(Conversation {
+                unseen: self.unread.get(&key).copied().unwrap_or(0),
+                key,
+                service: m.service.clone(),
+                adapter: m.adapter,
+                chat: m.chat.clone(),
+                last: m.clone(),
+            });
+        }
+        out
+    }
+
+    /// The messages of one conversation the inbox has, oldest first.
+    pub fn thread(&self, key: &str) -> Vec<Message> {
+        self.messages
+            .iter()
+            .filter(|m| convo_key(m) == key)
+            .cloned()
+            .collect()
+    }
+
+    /// The conversation was opened: its messages count as read.
+    pub fn mark_read(&mut self, key: &str) {
+        self.unread.remove(key);
+    }
+
+    /// What the adapter can do, whether or not it has actions (opening a page's chat needs none).
+    pub fn caps(&self, adapter: &str) -> Option<Caps> {
+        let e = self.entries.iter().find(|e| e.adapter.name() == adapter)?;
+        Some(e.adapter.caps())
+    }
+
+    /// What an adapter can do and its work on chats, if it has any.
+    pub fn actions(&self, adapter: &str) -> Option<(Caps, Arc<dyn Actions>)> {
+        let e = self.entries.iter().find(|e| e.adapter.name() == adapter)?;
+        Some((e.adapter.caps(), e.adapter.actions()?))
     }
 
     /// The adapters and their state: (name, up, detail, services owned now).
@@ -340,6 +625,7 @@ impl Inbox {
                 self.append(&m);
                 if !m.outgoing {
                     self.unseen += 1;
+                    *self.unread.entry(convo_key(&m)).or_default() += 1;
                 }
                 self.messages.push_back(m);
                 if self.messages.len() > KEEP {
@@ -495,6 +781,7 @@ pub fn from_json(v: &Value) -> Option<Message> {
         "web-notify" => "web-notify",
         "desktop-notify" => "desktop-notify",
         "zalo-cli" => "zalo-cli",
+        "slack-cli" => "slack-cli",
         _ => "other",
     };
     Some(Message {
@@ -852,6 +1139,231 @@ mod tests {
         assert!(inbox.accept(msg("a", "zalo", "2")));
         inbox.set_muted("slack", false);
         assert!(inbox.accept(msg("a", "slack", "3")));
+    }
+
+    /// An adapter that can read back and reply (it never does here).
+    struct Talker;
+
+    impl Adapter for Talker {
+        fn name(&self) -> &'static str {
+            "talker"
+        }
+        fn covers(&self) -> &'static [&'static str] {
+            &["zalo"]
+        }
+        fn priority(&self) -> u8 {
+            50
+        }
+        fn caps(&self) -> Caps {
+            Caps {
+                chat_ids: true,
+                history: true,
+                reply: true,
+                ..Caps::default()
+            }
+        }
+        fn start(&mut self, _: Sink) {}
+        fn actions(&self) -> Option<Arc<dyn Actions>> {
+            Some(Arc::new(Talker))
+        }
+    }
+
+    impl Actions for Talker {
+        fn history(&self, _: &str, _: usize) -> Result<Vec<Message>, String> {
+            Ok(Vec::new())
+        }
+        fn send(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn in_chat(chat: &str, key: &str, at_ms: i64, outgoing: bool) -> Message {
+        Message {
+            service: "zalo".into(),
+            adapter: "talker",
+            key: key.into(),
+            at_ms,
+            chat: Chat {
+                id: Some(chat.into()),
+                name: format!("chat {chat}"),
+            },
+            sender: None,
+            text: key.into(),
+            outgoing,
+            open: Open::Service,
+        }
+    }
+
+    #[test]
+    fn lists_conversations_with_what_is_not_read() {
+        let mut inbox = Inbox::new(
+            vec![
+                Box::new(Talker),
+                Box::new(Fake("a", &["slack"], 1)),
+                Box::new(WebNotify),
+            ],
+            None,
+        );
+        inbox.accept(health("talker", true));
+        for m in [
+            in_chat("g1", "1", 10, false),
+            in_chat("g2", "2", 20, false),
+            in_chat("g1", "3", 30, false),
+            in_chat("g1", "4", 40, true),
+        ] {
+            inbox.accept(Event::Message(m));
+        }
+        let convos = inbox.conversations();
+        let rows: Vec<_> = convos
+            .iter()
+            .map(|c| (c.chat.name.as_str(), c.last.key.as_str(), c.unseen))
+            .collect();
+        // Newest first; the user's own message is not something to read.
+        assert_eq!(rows, [("chat g1", "4", 2), ("chat g2", "2", 1)]);
+        let keys: Vec<_> = inbox
+            .thread(&convos[0].key)
+            .into_iter()
+            .map(|m| m.key)
+            .collect();
+        assert_eq!(keys, ["1", "3", "4"]);
+        inbox.mark_read(&convos[0].key);
+        assert_eq!(inbox.conversations()[0].unseen, 0);
+        assert_eq!(inbox.conversations()[1].unseen, 1);
+        // The same chat name with no id on another adapter is another conversation.
+        assert_ne!(convo_key(&in_chat("g1", "x", 0, false)), convos[1].key);
+
+        // Turned off and on again: what was not read before does not count any more, nor on
+        // the inbox button.
+        assert_eq!(inbox.unseen, 3);
+        inbox.set_muted("zalo", true);
+        assert_eq!(inbox.unseen, 0);
+        inbox.set_muted("zalo", false);
+        inbox.accept(Event::Message(in_chat("g2", "5", 50, false)));
+        assert_eq!(inbox.conversations()[0].unseen, 1);
+
+        let (caps, actions) = inbox.actions("talker").unwrap();
+        assert!(caps.reply && caps.history);
+        assert_eq!(actions.send("g1", "hi"), Ok(()));
+        assert!(inbox.actions("a").is_none());
+        assert!(inbox.actions("nobody").is_none());
+        // A page's chat opens from the inbox with no actions: what the reply hint says.
+        assert!(inbox.actions("web-notify").is_none());
+        assert!(
+            inbox
+                .caps("web-notify")
+                .is_some_and(|c| c.open_chat && !c.reply)
+        );
+        assert!(inbox.caps("nobody").is_none());
+    }
+
+    #[test]
+    fn a_conversation_shows_each_message_once_in_time_order() {
+        let history = vec![in_chat("g", "1", 10, false), in_chat("g", "2", 20, true)];
+        let live = vec![in_chat("g", "3", 15, false), in_chat("g", "2", 20, true)];
+        let keys: Vec<_> = merge(&history, live).into_iter().map(|m| m.key).collect();
+        assert_eq!(keys, ["1", "3", "2"]);
+    }
+
+    /// The real zalo-cli and slack-cli, on the user's own chats only (Zalo's My Documents,
+    /// Slack's DM with oneself): reads back, sends two lines, finds them in the history.
+    /// Needs Zalo running and Slack signed in: `cargo test -- --ignored sends_to_my_own_chats`.
+    #[test]
+    #[ignore]
+    fn sends_to_my_own_chats() {
+        let stamp = format!(
+            "chathub inbox test {}\ndòng 2: tiếng Việt, \"ngoặc\", $HOME, -n 5",
+            crate::model::now_ms()
+        );
+        let found = |actions: &Arc<dyn Actions>, chat: &str| {
+            (0..5).any(|_| {
+                let hit = actions
+                    .history(chat, 10)
+                    .unwrap()
+                    .iter()
+                    .any(|m| m.outgoing && m.text == stamp);
+                if !hit {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                hit
+            })
+        };
+
+        let zalo = zalo::ZaloCli::new(None).actions().unwrap();
+        // "me" is My Documents; the chat id the watch gives is its number.
+        let mine = zalo.history("me", 3).unwrap();
+        let id = mine[0].chat.id.clone().unwrap();
+        assert_eq!(mine[0].chat.name, "My Documents");
+        zalo.send(&id, &stamp).unwrap();
+        assert!(found(&zalo, &id), "not in My Documents");
+
+        let mut cmd = Command::new(find_in_path("slack-cli").unwrap());
+        cmd.args(["--json", "read", "me", "-n", "1"]);
+        let v: Value = serde_json::from_str(&run(cmd, None, CLI_TIMEOUT).unwrap()).unwrap();
+        assert_eq!(v["chat"]["name"], "me");
+        let chat = format!(
+            "{}/{}",
+            v["workspace"].as_str().unwrap(),
+            v["chat"]["id"].as_str().unwrap()
+        );
+        let slack = slack::SlackCli::new(None).actions().unwrap();
+        slack.send(&chat, &stamp).unwrap();
+        assert!(found(&slack, &chat), "not in the DM with myself");
+    }
+
+    #[test]
+    fn runs_a_helper_with_its_input_and_says_why_it_failed() {
+        let sh = |script: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]);
+            c
+        };
+        let t = Duration::from_secs(10);
+        assert_eq!(
+            run(sh("cat"), Some("xin chào\n-n 5"), t),
+            Ok("xin chào\n-n 5".to_string())
+        );
+        assert_eq!(
+            run(
+                sh("echo out; echo first >&2; echo 'not signed in' >&2; exit 3"),
+                None,
+                t
+            ),
+            Err("not signed in".to_string())
+        );
+        assert_eq!(
+            run(sh("echo 'Zalo is not running'; exit 1"), None, t),
+            Err("Zalo is not running".to_string())
+        );
+        // A long input while the helper writes a lot first: no pipe fills up for good.
+        let big = "x".repeat(300_000);
+        let out = run(
+            sh("head -c 300000 /dev/zero; cat >/dev/null; echo done"),
+            Some(&big),
+            t,
+        );
+        assert!(out.unwrap().ends_with("done\n"));
+
+        let quick = Duration::from_millis(300);
+        let stopped = |script: &str| {
+            let started = std::time::Instant::now();
+            let got = run(sh(script), None, quick);
+            (got, started.elapsed())
+        };
+        // One that hangs is stopped; a send stopped so says it may have gone.
+        let (got, took) = stopped("exec sleep 20");
+        assert_eq!(got, Err("no answer in 0 s".to_string()));
+        assert!(took < Duration::from_secs(2));
+        let sent = run_send(sh("cat >/dev/null; exec sleep 20"), "hi", quick);
+        assert!(sent.unwrap_err().contains("may or may not have gone"));
+        assert_eq!(run_send(sh("cat >/dev/null"), "hi", quick), Ok(()));
+        // One that ignores SIGTERM, with a child of its own: killed, both.
+        let (got, took) = stopped("trap '' TERM; sleep 20; echo late");
+        assert!(got.is_err());
+        assert!(took < GRACE + Duration::from_secs(2), "{took:?}");
+        // One that is done but left a child holding its output: not waited for.
+        let (got, took) = stopped("sleep 20 & echo ok");
+        assert_eq!(got, Ok("ok\n".to_string()));
+        assert!(took < GRACE + Duration::from_secs(2), "{took:?}");
     }
 
     #[test]

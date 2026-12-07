@@ -27,6 +27,8 @@ Then checks the log, the saved settings, the screenshots, and that no process is
                                        Chathub's bus and a stand-in zalo-cli (tests/ui/fake_inbox.py),
                                        the inbox panel, opening a message, chathub --inbox, the
                                        Settings switch (needs dbus-daemon, python3-gi)
+  python3 -I tests/ui/run.py reply     conversations, history and replies through stand-ins of
+                                       zalo-cli and slack-cli (tests/ui/fake_inbox.py)
   python3 -I tests/ui/run.py perf      CPU and memory per phase, startup times, frame times;
                                        CHATHUB_TEST_SIZE=WxH (logical), CHATHUB_TEST_SCALE,
                                        CHATHUB_PERF_FPS (2 by default; 60 for a monitor's pace).
@@ -480,6 +482,22 @@ def run(name: str, lang: str, keep: bool) -> bool:
         w.write_text(f'#!/bin/sh\nexec {fake} zalo-cli {tmp} "$@"\n')
         w.chmod(0o755)
         env["CHATHUB_ZALO_CLI"] = str(w)
+        # A slack-cli that is not signed in: Slack stays with its desktop notifications.
+        w = tmp / "bin" / "fake-slack-cli"
+        w.write_text(f'#!/bin/sh\nexec {fake} slack-out {tmp} "$@"\n')
+        w.chmod(0o755)
+        env["CHATHUB_SLACK_CLI_BIN"] = str(w)
+    if name == "reply":
+        # Conversations, history and replies through stand-ins of zalo-cli and slack-cli; no
+        # session bus, so desktop-notify is down.
+        del env["CHATHUB_INBOX"]
+        env["CHATHUB_DEBUG"] = "1"
+        fake = f"{sys.executable} -I {HERE / 'fake_inbox.py'}"
+        for tool, var in [("zalo-cli", "CHATHUB_ZALO_CLI"), ("slack-cli", "CHATHUB_SLACK_CLI_BIN")]:
+            w = tmp / "bin" / f"fake-{tool}"
+            w.write_text(f'#!/bin/sh\nexec {fake} {tool} {tmp} "$@"\n')
+            w.chmod(0o755)
+            env[var] = str(w)
     if name == "ime-v1":
         # Zalo's text field: an Electron 22 window (the runtime zalo-linux ships, without Zalo).
         electron = os.environ.get("CHATHUB_TEST_ELECTRON22") or str(
@@ -842,16 +860,52 @@ def run(name: str, lang: str, keep: bool) -> bool:
         status = {l.split()[0]: l for l in text.splitlines() if l.strip()}
         if rc != 0 or "watches: zalo" not in status.get("zalo-cli", "") \
                 or "watches: slack, telegram" not in status.get("desktop-notify", "") \
-                or "watches: messenger, whatsapp, x" not in status.get("web-notify", ""):
+                or "watches: messenger, whatsapp, x" not in status.get("web-notify", "") \
+                or "not signed in to Slack" not in status.get("slack-cli", ""):
             ok = fail(f"chathub --inbox --status printed: {inbox_cli.get('status')}")
         else:
-            print("ok: chathub --inbox --status: zalo-cli has Zalo, desktop-notify Slack and Telegram")
+            print("ok: chathub --inbox --status: zalo-cli has Zalo, desktop-notify Slack and Telegram "
+                  "(slack-cli is down: not signed in)")
         ini = configparser.ConfigParser(interpolation=None)
         ini.read_string(settings)
         if ini.get("zalo", "inbox", fallback=None) != "false":
             ok = fail(f"the Inbox switch in Settings did not save zalo inbox=false:\n{settings}")
         else:
             print("ok: the Inbox switch in Settings saved zalo inbox=false")
+    if name == "reply":
+        expect("[inbox] zalo-cli up", "zalo-cli adapter up")
+        expect("[inbox] slack-cli up", "slack-cli adapter up")
+        calls = (tmp / "inbox-calls").read_text().splitlines() if (tmp / "inbox-calls").exists() else []
+        zenv = "ZALO_AUTOSTART=0 ZALO_CHATHUB=0"
+        want_calls = [f"zalo-cli watch --json {zenv}", "slack-cli --json watch",
+                      f"zalo-cli read g42 -n 50 --json {zenv}", f"zalo-cli send g42 - {zenv}",
+                      "slack-cli -w dsAI --json read C42 -n 50", "slack-cli -w dsAI send C42 -"]
+        missing = [c for c in want_calls if c not in calls]
+        if missing:
+            ok = fail(f"zalo-cli / slack-cli were not run as expected; missing {missing} in {calls}")
+        else:
+            print("ok: history read with `zalo-cli read g42 -n 50 --json` and `slack-cli -w dsAI --json "
+                  "read C42 -n 50`, replies sent with `send <chat> -` (Zalo never started)")
+        rereads = (calls.count(f"zalo-cli read g42 -n 50 --json {zenv}"),
+                   calls.count("slack-cli -w dsAI --json read C42 -n 50"))
+        if min(rereads) < 2:
+            ok = fail(f"the history was not read again after a reply went: {rereads}")
+        else:
+            print("ok: each conversation's history was read again after its reply went")
+        sent_file = tmp / "sent"
+        sent = [json.loads(l) for l in sent_file.read_text().splitlines()] if sent_file.exists() else []
+        got = [(s["service"], s["chat"], s["text"]) for s in sent]
+        want = [("zalo", "g42", "Dạ, con về liền\n7h nhe"), ("slack", "C42", "ok, deploy roi")]
+        if got != want:
+            ok = fail(f"the stand-ins did not get exactly the replies typed: {got}")
+        else:
+            print("ok: the replies reached the stand-ins on stdin, the Zalo one in two lines with "
+                  "Vietnamese from the input method, written, left for Slack and back; the failed "
+                  "one was not kept")
+        expect("[inbox] history for an earlier pick dropped",
+               "Zalo's history, answering after Slack was picked, was not shown under Slack")
+        expect("[inbox] reply not sent: error: not_in_channel",
+               "a reply Slack refused is reported, with slack-cli's reason")
 
     if name == "perf":
         sampler.thread.join(timeout=5)
