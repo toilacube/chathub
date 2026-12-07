@@ -205,12 +205,16 @@ def private_desktop(tmp: Path, env: dict):
     socket = tmp / "bus"
     conf = tmp / "bus.conf"
     conf.write_text(BUS_CONFIG.format(socket=socket))
-    daemon = subprocess.Popen(["dbus-daemon", f"--config-file={conf}", "--nofork", "--nopidfile"],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(100):
-        if socket.exists():
-            break
-        time.sleep(0.05)
+    daemon = subprocess.Popen(["dbus-daemon", f"--config-file={conf}", "--nofork", "--nopidfile",
+                               "--print-address=1"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    # The daemon prints its address once it accepts connections. Its socket file appears earlier
+    # (at bind, before listen), and the fake portal connecting then would be refused.
+    printed = daemon.stdout.readline()
+    daemon.stdout.close()
+    if not printed:
+        daemon.kill()
+        return "dbus-daemon did not start"
     env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={socket}"
     ready = tmp / "portal-ready"
     portal = subprocess.Popen([sys.executable, "-I", str(HERE / "fake_portal.py"), str(ready), "1"],
