@@ -1511,8 +1511,17 @@ impl CompositorHandler for Hub {
                         .blocker_cleared(hub, &dh);
                     Ok(())
                 });
-                if ready.is_ok() {
-                    add_blocker(surface, blocker);
+                match ready {
+                    Ok(_) => {
+                        add_blocker(surface, blocker);
+                        static WAITS: std::sync::Once = std::sync::Once::new();
+                        if debug() {
+                            WAITS.call_once(|| {
+                                eprintln!("[comp] a commit waits for its dmabuf's fence")
+                            });
+                        }
+                    }
+                    Err(e) => eprintln!("[comp] cannot wait for a dmabuf's fence: {}", e.error),
                 }
             }
         });

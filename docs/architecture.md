@@ -73,8 +73,9 @@ goes as it is (`push_dmabuf`): Rune imports it on its own GPU (it keeps the
 last 16 imports) and copies it there when it draws the frame. The commit
 applies only once the app's GPU has finished drawing the buffer (a Smithay
 blocker on its implicit fence), since Rune's Vulkan import does not wait for
-it. Chathub holds the `wl_buffer` until Rune has copied that frame, dropped it
-unread for a newer one, or failed to read it. Anything else is copied here on the CPU: shm directly,
+it. Chathub holds the `wl_buffer` while it is the surface's current buffer and
+until Rune has copied that frame, dropped it unread for a newer one, or failed
+to read it. Anything else is copied here on the CPU: shm directly,
 an XRGB dmabuf through a mapped read with `DMA_BUF_IOCTL_SYNC`. If Rune draws
 on another GPU than the render node the apps allocate on, or fails to read a
 buffer once, every buffer is copied on the CPU from then on
