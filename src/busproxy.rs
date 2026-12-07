@@ -571,7 +571,7 @@ mod tests {
     use super::*;
     use crate::appearance::{DARK, LIGHT};
     use crate::dbus::{Conn, ERROR};
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -612,25 +612,26 @@ mod tests {
             ),
         )
         .unwrap();
-        let child = Command::new("dbus-daemon")
+        let mut child = Command::new("dbus-daemon")
             .arg(format!("--config-file={}", conf.display()))
-            .args(["--nofork", "--nopidfile"])
-            .stdout(Stdio::null())
+            .args(["--nofork", "--nopidfile", "--print-address=1"])
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
+        let out = child.stdout.take();
         let bus = Bus {
             child,
             address: format!("unix:path={}", socket.display()),
         };
-        let end = Instant::now() + WAIT;
-        while !socket.exists() {
-            if Instant::now() > end {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        Some(bus)
+        // The daemon prints its address once it accepts connections. Its socket file appears
+        // earlier (at bind, before listen), and a connection then is refused.
+        let mut line = String::new();
+        let printed = out
+            .map(BufReader::new)?
+            .read_line(&mut line)
+            .is_ok_and(|n| n > 0);
+        printed.then_some(bus)
     }
 
     /// xdg-desktop-portal's Settings, as far as the tests need it, and `test.Fd` to pass file
