@@ -15,6 +15,9 @@
 - The `.deb` installs on Ubuntu 22.04 too: CI builds it on 22.04 (0.2.0's,
   built on 24.04, asked for glibc 2.39) and attaches it to each published
   release with `SHA256SUMS`.
+- Ubuntu without snaps: the `.deb` takes `chromium` (Debian's, or the xtradeb
+  PPA's), Ubuntu's snap, or Google Chrome, and Chathub finds Google Chrome
+  when there is no Chromium.
 
 ## 0.2.0 (2026-12-06)
 
