@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 use crate::msg;
 use crate::td::Td;
 
-/// How long a TDLib request may take.
-const CALL: Duration = Duration::from_secs(30);
+/// How long a TDLib request may take. A `read` or `send` makes two or three, and Chathub gives
+/// the whole command 75 s.
+const CALL: Duration = Duration::from_secs(20);
 /// How long a server with no client stays up.
 const IDLE: Duration = Duration::from_secs(600);
 
@@ -36,8 +37,9 @@ struct St {
     chats: HashMap<i64, Value>,
     users: HashMap<i64, Value>,
     watchers: Vec<Sender<Value>>,
-    /// Sends that ended, by the id the message had while it went.
-    sent: HashMap<i64, Result<Value, String>>,
+    /// Sends that ended, by the id the message had while it went, and when. One nobody waits
+    /// for any more (the send gave up) is dropped after a while.
+    sent: HashMap<i64, (Instant, Result<Value, String>)>,
     me: Option<i64>,
 }
 
@@ -104,13 +106,15 @@ impl Server {
                 let m = ev["message"].clone();
                 st.watchers.retain(|w| w.send(m.clone()).is_ok());
                 if let Some(old) = ev["old_message_id"].as_i64() {
-                    st.sent.insert(old, Ok(m));
+                    st.sent.retain(|_, (at, _)| at.elapsed() < 2 * CALL);
+                    st.sent.insert(old, (Instant::now(), Ok(m)));
                 }
             }
             "updateMessageSendFailed" => {
                 if let Some(old) = ev["old_message_id"].as_i64() {
                     let why = ev["error"]["message"].as_str().unwrap_or("failed");
-                    st.sent.insert(old, Err(why.to_string()));
+                    st.sent.retain(|_, (at, _)| at.elapsed() < 2 * CALL);
+                    st.sent.insert(old, (Instant::now(), Err(why.to_string())));
                 }
             }
             _ => return,
@@ -242,12 +246,14 @@ impl Server {
         }
         // Every chat of the main list, then a match on the names.
         for _ in 0..50 {
+            let before = self.st.lock().unwrap().chats.len();
             let more = self.call(
                 json!({"@type": "loadChats", "chat_list": {"@type": "chatListMain"},
                                  "limit": 100}),
             );
-            if more.is_err() {
-                break; // 404: all of them are here.
+            // 404: all of them are here. No new chat: nothing more is coming either.
+            if more.is_err() || self.st.lock().unwrap().chats.len() == before {
+                break;
             }
         }
         let want = chat.to_lowercase();
@@ -288,18 +294,26 @@ impl Server {
     /// The last `n` messages of a chat, oldest first, and whether there are older ones.
     pub fn history(&self, chat: i64, n: usize) -> Result<(Vec<Value>, bool)> {
         let mut got: Vec<Value> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut from = 0i64;
         // TDLib answers the first asks from what it has here, often only a message or two.
+        // A page with nothing new (empty, or only `from` itself again) counts as empty.
         let mut empty = 0;
         while got.len() < n && empty < 2 {
+            // One more than wanted after the first page, for `from` if it comes again.
+            let want = n - got.len() + usize::from(from != 0);
             let v = self.call(json!({"@type": "getChatHistory", "chat_id": chat,
                 "from_message_id": from, "offset": 0,
-                "limit": (n - got.len()).min(100), "only_local": false}))?;
+                "limit": want.min(100), "only_local": false}))?;
             let page = v["messages"].as_array().cloned().unwrap_or_default();
-            match page.last().and_then(|m| m["id"].as_i64()) {
+            let new: Vec<Value> = page
+                .into_iter()
+                .filter(|m| m["id"].as_i64().is_some_and(|id| seen.insert(id)))
+                .collect();
+            match new.last().and_then(|m| m["id"].as_i64()) {
                 Some(last) => {
                     from = last;
-                    got.extend(page);
+                    got.extend(new);
                     empty = 0;
                 }
                 None => empty += 1,
@@ -325,7 +339,7 @@ impl Server {
         let deadline = Instant::now() + CALL;
         let mut st = self.st.lock().unwrap();
         loop {
-            if let Some(done) = st.sent.remove(&id) {
+            if let Some((_, done)) = st.sent.remove(&id) {
                 return done.map_err(|e| anyhow!(e));
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -490,8 +504,9 @@ impl Server {
         std::process::exit(0)
     }
 
+    /// One client, counted in `clients` by the accept loop before this runs, so the idle check
+    /// never sees a client that came in as nobody.
     fn serve_one(self: &Arc<Self>, stream: UnixStream) {
-        self.clients.fetch_add(1, Ordering::SeqCst);
         let mut out = stream.try_clone().ok();
         let mut line = String::new();
         let read = BufReader::new(stream).read_line(&mut line);
@@ -501,8 +516,8 @@ impl Server {
                 let _ = writeln!(out, "{}", json!({"error": format!("{e:#}")}));
             }
         }
-        self.clients.fetch_sub(1, Ordering::SeqCst);
         *self.last_seen.lock().unwrap() = Instant::now();
+        self.clients.fetch_sub(1, Ordering::SeqCst);
     }
 
     /// Runs the server on `listener` until `stop`, or until it has had no client for `IDLE`.
@@ -529,6 +544,7 @@ impl Server {
             }
         });
         for stream in listener.incoming().flatten() {
+            self.clients.fetch_add(1, Ordering::SeqCst);
             let me = self.clone();
             std::thread::spawn(move || me.serve_one(stream));
         }
@@ -618,8 +634,8 @@ mod tests {
             }
             "checkAuthenticationCode" => vec![ok(), auth("WaitPassword")],
             "checkAuthenticationPassword" => vec![ok(), auth("Ready")],
-            "getMe" => vec![json!({"@type": "user", "id": 5, "first_name": "Lê",
-                                   "last_name": "Hoàng", "@extra": "same"})],
+            "getMe" => vec![json!({"@type": "user", "id": 5, "first_name": "Minh",
+                                   "last_name": "Trần", "@extra": "same"})],
             _ => vec![],
         });
         s.td.send(&json!({"@type": "getOption", "name": "version"}));
@@ -652,13 +668,13 @@ mod tests {
         );
         let v = step(json!({"cmd": "login", "password": "pw"})).unwrap();
         assert_eq!(v["state"], "Ready");
-        assert_eq!(v["me"]["name"], "Lê Hoàng");
+        assert_eq!(v["me"]["name"], "Minh Trần");
     }
 
     fn ready_server(reply: impl Fn(&Value) -> Vec<Value> + Send + Sync + 'static) -> Arc<Server> {
         let s = server(move |r| match r["@type"].as_str().unwrap() {
             "getOption" => vec![auth("Ready")],
-            "getMe" => vec![json!({"@type": "user", "id": 5, "first_name": "Lê",
+            "getMe" => vec![json!({"@type": "user", "id": 5, "first_name": "Minh",
                                    "@extra": "same"})],
             _ => reply(r),
         });
@@ -680,7 +696,7 @@ mod tests {
                 json!({"@type": "updateNewChat", "chat": chat(-3, "Gia đình")}),
                 json!({"@type": "error", "code": 404, "message": "Not Found", "@extra": "same"}),
             ],
-            "createPrivateChat" => vec![json!({"@type": "chat", "id": 5, "title": "Lê",
+            "createPrivateChat" => vec![json!({"@type": "chat", "id": 5, "title": "Minh",
                 "type": {"@type": "chatTypePrivate", "user_id": 5}, "@extra": "same"})],
             "searchPublicChat" => vec![json!({"@type": "chat", "id": -9, "@extra": "same"})],
             "getChat" => vec![{
@@ -706,29 +722,44 @@ mod tests {
 
     #[test]
     fn reads_the_last_messages_oldest_first() {
-        // 7 messages, newest id 7; the first ask gets only the newest (as TDLib does).
-        let s = ready_server(|r| match r["@type"].as_str().unwrap() {
-            "getChatHistory" => {
-                let from = r["from_message_id"].as_i64().unwrap();
-                let limit = r["limit"].as_i64().unwrap();
-                let top = if from == 0 { 7 } else { from - 1 };
-                let take = if from == 0 { 1 } else { limit };
-                let ids: Vec<i64> = (1..=top).rev().take(take as usize).collect();
-                let msgs: Vec<Value> = ids.iter().map(|&i| text(i, -1, 9, "hi", false)).collect();
-                vec![json!({"@type": "messages", "messages": msgs, "@extra": "same"})]
-            }
-            "getUser" => vec![json!({"@type": "user", "id": 9, "first_name": "Bình",
-                                     "@extra": "same"})],
-            _ => vec![],
-        });
-        let (got, more) = s.history(-1, 5).unwrap();
-        let ids: Vec<_> = got.iter().map(|m| m["id"].as_i64().unwrap()).collect();
-        assert_eq!(ids, [3, 4, 5, 6, 7]);
-        assert!(more);
-        let (got, more) = s.history(-1, 50).unwrap();
-        assert_eq!(got.len(), 7);
-        assert!(!more);
-        assert_eq!(s.print(&got[0])["fromName"], "Bình");
+        // 7 messages, newest id 7; the first ask gets only the newest (as TDLib does). A page
+        // starts below `from` (what TDLib does), or at `from` itself (what its docs could mean):
+        // either way each message comes once and the read ends.
+        for with_from in [false, true] {
+            let asks = Arc::new(AtomicUsize::new(0));
+            let counted = asks.clone();
+            let s = ready_server(move |r| match r["@type"].as_str().unwrap() {
+                "getChatHistory" => {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let from = r["from_message_id"].as_i64().unwrap();
+                    let limit = r["limit"].as_i64().unwrap();
+                    let top = match from {
+                        0 => 7,
+                        f if with_from => f,
+                        f => f - 1,
+                    };
+                    let take = if from == 0 { 1 } else { limit };
+                    let ids: Vec<i64> = (1..=top).rev().take(take as usize).collect();
+                    let msgs: Vec<Value> =
+                        ids.iter().map(|&i| text(i, -1, 9, "hi", false)).collect();
+                    vec![json!({"@type": "messages", "messages": msgs, "@extra": "same"})]
+                }
+                "getUser" => vec![json!({"@type": "user", "id": 9, "first_name": "Bình",
+                                         "@extra": "same"})],
+                _ => vec![],
+            });
+            let (got, more) = s.history(-1, 5).unwrap();
+            let ids: Vec<_> = got.iter().map(|m| m["id"].as_i64().unwrap()).collect();
+            assert_eq!(ids, [3, 4, 5, 6, 7], "with_from {with_from}");
+            assert!(more);
+            asks.store(0, Ordering::SeqCst);
+            let (got, more) = s.history(-1, 50).unwrap();
+            let ids: Vec<_> = got.iter().map(|m| m["id"].as_i64().unwrap()).collect();
+            assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7], "with_from {with_from}");
+            assert!(!more);
+            assert!(asks.load(Ordering::SeqCst) <= 5, "with_from {with_from}");
+            assert_eq!(s.print(&got[0])["fromName"], "Bình");
+        }
     }
 
     #[test]
@@ -757,7 +788,7 @@ mod tests {
                     update,
                 ]
             }
-            "getUser" => vec![json!({"@type": "user", "id": 5, "first_name": "Lê",
+            "getUser" => vec![json!({"@type": "user", "id": 5, "first_name": "Minh",
                                      "@extra": "same"})],
             _ => vec![],
         });

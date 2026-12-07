@@ -30,7 +30,8 @@ cmake -DCMAKE_BUILD_TYPE=Release -DTD_ENABLE_LTO=OFF .. >/dev/null
 cmake --build . --target tdjson -j "$jobs"
 
 mkdir -p "$LIB"
-version=$(ls libtdjson.so.* | head -n 1)
+version=$(ls libtdjson.so.* 2>/dev/null | head -n 1)
+[ -n "$version" ] || { echo "build-tdlib: the build made no libtdjson.so.* in $SRC/build" >&2; exit 1; }
 install -m 755 "$version" "$LIB/$version"
 ln -sfn "$version" "$LIB/libtdjson.so"
 echo "installed $LIB/$version"

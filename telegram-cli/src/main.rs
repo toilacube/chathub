@@ -62,12 +62,14 @@ enum Cmd {
         n: usize,
     },
     /// The last messages of a chat
+    #[command(allow_negative_numbers = true)]
     Read {
         chat: String,
         #[arg(short = 'n', default_value_t = 20)]
         n: usize,
     },
     /// Send a text
+    #[command(allow_negative_numbers = true)]
     Send { chat: String, text: String },
     /// Print each new message, in every chat, as it comes
     Watch,
@@ -91,9 +93,16 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Setup { api_id, api_hash } => setup(api_id, &api_hash),
         Cmd::Serve => serve(),
         Cmd::Stop => {
-            match UnixStream::connect(paths::socket()) {
+            let sock = paths::socket();
+            match UnixStream::connect(&sock) {
                 Ok(s) => {
                     let _ = ask_on(s, &json!({"cmd": "stop"}));
+                    // It closes TDLib, then removes its socket and exits: until then the next
+                    // command would reach it, stopping.
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    while sock.exists() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
                     println!("stopped");
                 }
                 Err(_) => println!("not running"),
@@ -258,6 +267,9 @@ fn watch(json_out: bool) -> Result<()> {
     let stream = connect()?;
     let mut w = stream.try_clone()?;
     writeln!(w, "{}", json!({"cmd": "watch"}))?;
+    // The process sends a blank line every 30 s: nothing for longer means it hangs, and the
+    // watch ends (with an error) instead of waiting for ever.
+    stream.set_read_timeout(Some(ANSWER))?;
     let mut lines = BufReader::new(stream).lines();
     let first: Value = serde_json::from_str(&lines.next().ok_or_else(|| anyhow!("no answer"))??)?;
     if let Some(e) = first["error"].as_str() {
@@ -306,6 +318,11 @@ fn setup(api_id: i64, api_hash: &str) -> Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(&file)?;
+    // `mode` is for a new file only: one there already may have been readable by others.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
     writeln!(f, "{}", json!({"api_id": api_id, "api_hash": hash}))?;
     println!("saved in {}; next: telegram-cli login", file.display());
     Ok(())
@@ -373,11 +390,27 @@ fn ask(req: &Value) -> Result<Value> {
     ask_on(connect()?, req)
 }
 
+/// How long a command waits for the background process's answer. Its own TDLib requests give
+/// up after 20 s each; this ends a command whose process hangs instead.
+const ANSWER: Duration = Duration::from_secs(90);
+
 fn ask_on(stream: UnixStream, req: &Value) -> Result<Value> {
     let mut w = stream.try_clone()?;
     writeln!(w, "{req}")?;
+    stream.set_read_timeout(Some(ANSWER))?;
     let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line)?;
+    if let Err(e) = BufReader::new(stream).read_line(&mut line) {
+        if matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ) {
+            bail!(
+                "telegram-cli's background process did not answer in {} s",
+                ANSWER.as_secs()
+            );
+        }
+        return Err(e.into());
+    }
     if line.is_empty() {
         bail!("telegram-cli's background process stopped");
     }

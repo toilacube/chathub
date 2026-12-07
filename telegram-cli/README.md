@@ -55,8 +55,9 @@ telegram-cli stop
 ```
 
 `<chat>` is `me` (Saved Messages), a chat's id, `@username`, or a chat's name
-(the whole name, else a unique part of it). A group's id starts with `-`: put
-`--` before it. `--json` prints JSON; Chathub reads that.
+(the whole name, else a unique part of it). A group's id starts with `-`; it
+reads as the chat, not an option, with or without `--` before it. `--json`
+prints JSON; Chathub reads that.
 
 ## How it works
 

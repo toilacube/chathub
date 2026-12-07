@@ -44,12 +44,22 @@ pub fn socket() -> PathBuf {
     runtime_dir().join("server.sock")
 }
 
-/// A directory only the user can enter.
+/// A directory only the user can enter. One that is there already must be a directory of the
+/// user's own, not a link: without XDG_RUNTIME_DIR it is in /tmp, where anyone could have made
+/// it first.
 pub fn private_dir(p: &std::path::Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(p)?;
+    let m = std::fs::symlink_metadata(p)?;
+    // SAFETY: getuid cannot fail.
+    if !m.is_dir() || m.uid() != unsafe { libc::getuid() } {
+        return Err(std::io::Error::other(format!(
+            "{} is not a directory of this user's own",
+            p.display()
+        )));
+    }
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700))
 }

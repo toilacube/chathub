@@ -11,13 +11,18 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 
 use super::{
-    Actions, Adapter, CLI_TIMEOUT, Caps, Chat, Event, Message, Open, Sink, Watcher, find_in_path,
-    parse_iso_ms, run, run_send,
+    Actions, Adapter, Caps, Chat, Event, Message, Open, Sink, Watcher, find_in_path, parse_iso_ms,
+    run, run_send,
 };
+
+/// How long a `read` or `send` may take: it is two or three TDLib requests in telegram-cli, each
+/// given up to 20 s there (and a send waits for Telegram to take it).
+const TIMEOUT: Duration = Duration::from_secs(75);
 
 pub struct TelegramCli {
     program: Option<PathBuf>,
@@ -107,7 +112,7 @@ impl Actions for TelegramActions {
         let mut cmd = self.command()?;
         // "--": a group's id starts with "-".
         cmd.args(["--json", "read", "-n", &n.to_string(), "--", chat]);
-        let out = run(cmd, None, CLI_TIMEOUT)?;
+        let out = run(cmd, None, TIMEOUT)?;
         let v: Value = serde_json::from_str(&out).map_err(|e| format!("telegram-cli read: {e}"))?;
         Ok(read_messages(&v))
     }
@@ -116,7 +121,7 @@ impl Actions for TelegramActions {
         let mut cmd = self.command()?;
         // "-": the text from stdin, so it keeps its lines and nothing in it reads as an option.
         cmd.args(["send", "--", chat, "-"]);
-        run_send(cmd, text, CLI_TIMEOUT)
+        run_send(cmd, text, TIMEOUT)
     }
 }
 

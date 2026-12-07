@@ -185,7 +185,7 @@ mod tests {
             "@binh"
         );
         let saved =
-            json!({"id": 5, "title": "Lê", "type": {"@type": "chatTypePrivate", "user_id": 5}});
+            json!({"id": 5, "title": "Minh", "type": {"@type": "chatTypePrivate", "user_id": 5}});
         assert_eq!(
             chat_ref(&saved, Some(5)),
             json!({"id": "5", "name": "Saved Messages", "kind": "saved"})
@@ -212,7 +212,7 @@ mod tests {
             "reply_to": {"@type": "messageReplyToMessage", "message_id": 1048576},
             "sender_id": {"@type": "messageSenderUser", "user_id": 5},
             "content": {"@type": "messageText", "text": {"text": "rồi"}}});
-        let v = message(&mine, "Lê");
+        let v = message(&mine, "Minh");
         assert_eq!(v["from"], "me");
         assert_eq!(v["edited"], true);
         assert_eq!(v["replyTo"], "1048576");
