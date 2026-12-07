@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.0 (2026-12-07)
+
 - Inbox, step 3: Telegram through a new `telegram-cli` (TDLib, a Telegram
   session of its own with your `api_id`; [telegram-cli/README.md](telegram-cli/README.md)).
   The inbox's `telegram-cli` adapter sees every Telegram message with its chat
