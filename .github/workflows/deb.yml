@@ -55,7 +55,7 @@ jobs:
         run: |
           deb="$(ls target/deb/chathub_*.deb)"
           dpkg-deb -f "$deb" Depends
-          glibc="$(dpkg-deb -f "$deb" Depends | grep -o 'libc6 (>= [0-9.]*)' | grep -o '[0-9][0-9.]*')"
+          glibc="$(dpkg-deb -f "$deb" Depends | sed -n 's/.*libc6 (>= \([0-9.]*\)).*/\1/p')"
           if ! dpkg --compare-versions "$glibc" le "$MAX_GLIBC"; then
             echo "::error::the .deb needs libc6 >= $glibc; Ubuntu 22.04 has $MAX_GLIBC"
             exit 1
