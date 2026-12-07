@@ -1,0 +1,10 @@
+[
+  {"t": 4.0, "type": "click", "x": 32, "y": 142},
+  {"t": 9.0, "type": "mark", "name": "01-gpu-app"},
+  {"t": 9.5, "type": "click", "x": 632, "y": 400},
+  {"t": 11.0, "type": "mark", "name": "02-gpu-app-swapped"},
+  {"t": 11.5, "type": "click", "x": 632, "y": 400},
+  {"t": 13.0, "type": "mark", "name": "03-gpu-app-back"},
+  {"t": 13.5, "type": "key", "name": "q", "ctrl": true},
+  {"t": 18.0, "type": "mark", "name": "99-end"}
+]

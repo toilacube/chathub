@@ -141,8 +141,9 @@ telegram-cli read me -n 10       # Saved Messages
 
 What each scenario checks: [docs/testing.md](docs/testing.md). CPU, memory
 and frame times: [docs/performance.md](docs/performance.md) (at rest about
-2.5% of one core and 270 MiB for Chathub, 230 MiB for Chromium with three
-services).
+2.5% of one core and 110 MiB for Chathub on a 2560×1440 monitor, 230 MiB for
+Chromium with three services; an app drawing on the GPU every frame adds about
+2% of one core).
 
 ## Install
 

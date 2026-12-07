@@ -67,12 +67,20 @@ of the services on screen (one, or two in split view) sit in their pane; the
 others are kept off screen and get no frame callbacks, so a hidden app does no
 drawing work.
 
-On each commit the client's buffer is copied into a Rune `NativeSurface` (shm
-directly, dmabuf through a mapped read with `DMA_BUF_IOCTL_SYNC`). Every 16 ms
-the thread sends the UI a `Scene`: the visible surfaces with their positions,
-and the caret of the focused text field. Rune has no GPU import of client
-buffers yet, so this copy is the main cost of a busy app (see
-[performance.md](performance.md)).
+On each commit the client's buffer goes to a Rune `NativeSurface`. A linear
+ARGB8888 dmabuf (what Telegram, Slack, Zalo and Chromium draw with the GPU)
+goes as it is (`push_dmabuf`): Rune imports it once on its own GPU and copies
+it there when it draws the frame, and the `wl_buffer` goes back to the app
+only after that copy. Anything else is copied here on the CPU: shm directly,
+an XRGB dmabuf through a mapped read with `DMA_BUF_IOCTL_SYNC`. If Rune draws
+on another GPU than the render node the apps allocate on, or fails to read a
+buffer once, every buffer is copied on the CPU from then on
+(`CHATHUB_DMABUF_COPY=1` forces that). Chromium attaches no implicit fence to
+its buffers, so the same buffer is handed over again 50 ms after a commit
+either way. Every 16 ms the thread sends the UI a `Scene`: the visible
+surfaces with their positions, and the caret of the focused text field. The
+CPU copy of an shm app that redraws all the time is now the main cost of a
+busy app (see [performance.md](performance.md)).
 
 Input goes the other way over a calloop channel, in points from the content
 area's top-left: pointer motion and buttons, scroll, keys (as evdev keycodes,

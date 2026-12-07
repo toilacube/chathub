@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The apps' GPU buffers are no longer copied on the CPU: Rune reads a linear
+  ARGB8888 dmabuf (Telegram, Slack, Zalo, the web services) on its own GPU.
+  With a GPU app redrawing its whole window every frame on a 2560×1440 monitor
+  at 1.25×, Chathub went from about 0.9 core to under 0.05, and its memory
+  from about 225 to 70 MiB ([docs/performance.md](docs/performance.md)).
+  shm apps (`foot`) and XRGB buffers are still copied on the CPU, and so is
+  everything when Rune draws on another GPU or cannot read a buffer;
+  `CHATHUB_DMABUF_COPY=1` brings back the old copy.
+
 ## 0.4.0 (2026-12-07)
 
 - Inbox, step 3: Telegram through a new `telegram-cli` (TDLib, a Telegram

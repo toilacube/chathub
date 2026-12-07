@@ -1,17 +1,21 @@
 //! Chathub's Wayland compositor: a Smithay server on its own thread. The native apps and the
 //! shared Chromium are its clients. Each window belongs to one service; the windows of the
 //! services on screen (one, or two in a split) sit in their pane, the others are kept off screen
-//! without frame callbacks. Client buffers are copied into Rune `NativeSurface`s (one per
-//! `wl_surface`), and the visible surfaces go to the UI thread as a `Scene`. Input comes back from
+//! without frame callbacks. Client buffers go to Rune `NativeSurface`s (one per `wl_surface`):
+//! a linear ARGB8888 dmabuf (Telegram, Slack, Zalo, Chromium) as it is, which Rune copies on its
+//! GPU, anything else copied here on the CPU. The visible surfaces go to the UI thread as a
+//! `Scene`. Input comes back from
 //! the UI over a calloop channel, in points from the content area's top-left.
 //!
 //! This thread also owns the processes: the native apps (`Supervisor`) and the browser
 //! (`web::Browser`), since both need the compositor's socket and tell which client is whose.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use rune::native_surface::linux as rune_dmabuf;
 use rune::native_surface::{ByteFrame, ColorInfo, Format};
 use rune::{Cursor, NativeSurface, Waker};
 use smithay::backend::allocator::dmabuf::{Dmabuf, DmabufMappingMode, DmabufSyncFlags};
@@ -196,9 +200,20 @@ pub struct Wiring {
 
 struct Surf {
     id: u64,
+    wl: WlSurface,
     native: NativeSurface,
     commit: Option<smithay::backend::renderer::utils::CommitCounter>,
     frames: u64,
+    /// How its last frame went to Rune, for CHATHUB_DEBUG's log of changes.
+    via: String,
+}
+
+/// Whether Rune reads the apps' dmabufs itself (on its GPU), shared with Rune's thread, which
+/// says when it could not.
+struct GpuReads {
+    on: AtomicBool,
+    /// Rune failed to read a frame: copy every surface again on the CPU (next tick).
+    failed: AtomicBool,
 }
 
 struct Win {
@@ -233,6 +248,12 @@ pub struct Hub {
     active: bool,
     wins: Vec<Win>,
     surfaces: HashMap<ObjectId, Surf>,
+    /// Each wl_buffer's dmabuf as Rune takes it, made once: Rune imports a buffer once and
+    /// knows it again by this `Arc`.
+    rune_buffers: HashMap<ObjectId, Arc<rune_dmabuf::DmabufBuffer>>,
+    gpu: Arc<GpuReads>,
+    /// The render node the apps allocate their dmabufs on (the dmabuf feedback's).
+    render_node: Option<String>,
     next_id: u64,
     waker: Waker,
     publish: Box<dyn Fn(Scene) + Send>,
@@ -287,7 +308,7 @@ pub fn run(w: Wiring) {
     let decoration_state = XdgDecorationState::new::<Hub>(&dh);
     crate::textinput::TextInputs::globals(&dh);
     let mut dmabuf_state = DmabufState::new();
-    let dmabuf_global = dmabuf_global(&mut dmabuf_state, &dh);
+    let (dmabuf_global, render_node) = dmabuf_global(&mut dmabuf_state, &dh);
     let mut seat: Seat<Hub> = seat_state.new_wl_seat(&dh, "chathub");
     // Rune repeats held keys itself (each repeat arrives as another press), so clients must not.
     seat.add_keyboard(XkbConfig::default(), 600, 0)
@@ -427,6 +448,13 @@ pub fn run(w: Wiring) {
         active: false,
         wins: Vec::new(),
         surfaces: HashMap::new(),
+        rune_buffers: HashMap::new(),
+        gpu: Arc::new(GpuReads {
+            // CHATHUB_DMABUF_COPY=1: copy every buffer on the CPU, as before Rune read them.
+            on: AtomicBool::new(std::env::var_os("CHATHUB_DMABUF_COPY").is_none_or(|v| v != "1")),
+            failed: AtomicBool::new(false),
+        }),
+        render_node,
         next_id: 1,
         waker: w.waker,
         publish: w.publish,
@@ -840,7 +868,9 @@ impl Hub {
         format!("ok {}", self.sup.state(id).as_str())
     }
 
-    /// Copies a committed buffer into the surface's `NativeSurface`, once per commit.
+    /// Hands a committed buffer to the surface's `NativeSurface`, once per commit: a linear
+    /// ARGB8888 dmabuf as it is (Rune copies it on its GPU when it draws it), anything else
+    /// copied here.
     fn upload(&mut self, surface: &WlSurface) {
         let Some((commit, Some(buffer))) =
             with_renderer_surface_state(surface, |st| (st.current_commit(), st.buffer().cloned()))
@@ -855,41 +885,121 @@ impl Hub {
                 id.clone(),
                 Surf {
                     id: self.next_id,
+                    wl: surface.clone(),
                     native,
                     commit: None,
                     frames: 0,
+                    via: String::new(),
                 },
             );
             self.next_id += 1;
         }
-        let surf = self.surfaces.get_mut(&id).unwrap();
-        if surf.commit == Some(commit) {
+        if self.surfaces[&id].commit == Some(commit) {
             return;
         }
-        surf.commit = Some(commit);
+        self.surfaces.get_mut(&id).unwrap().commit = Some(commit);
         let wl: &wl_buffer::WlBuffer = &buffer;
+        let mut via = String::new();
         let frame = if let Ok(dmabuf) = get_dmabuf(wl) {
-            // Chromium attaches no implicit fence to its buffers, so a copy at commit time can
-            // catch a half-drawn one: copy the same buffer once more shortly after.
+            // Chromium attaches no implicit fence to its buffers, so a read at commit time can
+            // catch a half-drawn one: read the same buffer once more shortly after.
             if !self.recopying {
                 self.recopy.push((surface.clone(), Instant::now()));
             }
+            let size = dmabuf.size();
+            via = format!("dmabuf {:?} {}x{}", dmabuf.format().code, size.w, size.h);
+            if dmabuf.format().code == Fourcc::Argb8888 && self.gpu_reads() {
+                match self.rune_frame(wl, dmabuf, &buffer) {
+                    Ok(frame) => {
+                        let surf = self.surfaces.get_mut(&id).unwrap();
+                        surf.frames += 1;
+                        match surf.native.push_dmabuf(frame, surf.frames) {
+                            Ok(()) => {
+                                note_via(surf, format!("{via}, read by Rune"));
+                                return;
+                            }
+                            Err(e) => eprintln!("[comp] push_dmabuf: {e}; copying it"),
+                        }
+                    }
+                    Err(e) => eprintln!("[comp] {e}; copying it"),
+                }
+            }
             dmabuf_frame(dmabuf)
         } else {
-            match with_buffer_contents(wl, shm_frame) {
+            match with_buffer_contents(wl, |ptr, len, data| {
+                via = format!("shm {:?} {}x{}", data.format, data.width, data.height);
+                shm_frame(ptr, len, data)
+            }) {
                 Ok(r) => r,
                 Err(_) => Err("buffer is neither shm nor dmabuf".into()),
             }
         };
+        let surf = self.surfaces.get_mut(&id).unwrap();
         match frame {
             Ok(frame) => {
                 surf.frames += 1;
                 if let Err(e) = surf.native.push_bytes(frame, surf.frames) {
                     eprintln!("[comp] push_bytes: {e}");
                 }
+                note_via(surf, format!("{via}, copied"));
             }
             Err(e) => eprintln!("[comp] {e}"),
         }
+    }
+
+    /// Whether Rune reads dmabufs itself: not after it failed to, nor with CHATHUB_DMABUF_COPY=1,
+    /// nor when its GPU is not the one the apps allocate on.
+    fn gpu_reads(&self) -> bool {
+        if !self.gpu.on.load(Ordering::Relaxed) {
+            return false;
+        }
+        // None until a window is shown (and always when headless): try, and fall back if Rune
+        // cannot.
+        let elsewhere = rune_dmabuf::import_target().is_some_and(|t| {
+            t.render_node
+                .is_some_and(|n| self.render_node.as_ref().is_some_and(|ours| *ours != n))
+        });
+        if elsewhere {
+            eprintln!(
+                "[comp] Rune draws on another GPU than {}: copying the apps' buffers",
+                self.render_node.as_deref().unwrap_or("?")
+            );
+            self.gpu.on.store(false, Ordering::Relaxed);
+            return false;
+        }
+        true
+    }
+
+    /// A frame of `dmabuf` for Rune. The wl_buffer stays the surface's (the app does not write it
+    /// again) until Rune has copied the frame, or dropped it unread for a later one.
+    fn rune_frame(
+        &mut self,
+        wl: &wl_buffer::WlBuffer,
+        dmabuf: &Dmabuf,
+        buffer: &smithay::backend::renderer::utils::Buffer,
+    ) -> Result<rune_dmabuf::Dmabuf, String> {
+        let imported = match self.rune_buffers.get(&wl.id()) {
+            Some(b) => b.clone(),
+            None => {
+                let b = Arc::new(rune_buffer(dmabuf)?);
+                self.rune_buffers.insert(wl.id(), b.clone());
+                b
+            }
+        };
+        // The wl_buffer goes back to the app when the last clone of `buffer` is dropped.
+        let held = buffer.clone();
+        let gpu = self.gpu.clone();
+        Ok(rune_dmabuf::Dmabuf::new(imported).on_read(move |read| {
+            if let Err(e) = read
+                && gpu.on.swap(false, Ordering::Relaxed)
+            {
+                eprintln!(
+                    "[comp] Rune could not read an app's buffer ({e}): copying them from now on"
+                );
+                gpu.failed.store(true, Ordering::Relaxed);
+            }
+            drop(held);
+        }))
     }
 
     fn title_of(window: &Window) -> String {
@@ -1052,7 +1162,12 @@ impl Hub {
             .partition(|(_, at)| at.elapsed() >= Duration::from_millis(50));
         self.recopy = later;
         self.recopying = true;
-        for (surface, _) in due {
+        let mut due: Vec<WlSurface> = due.into_iter().map(|(s, _)| s).collect();
+        // Rune could not read a buffer: every surface's current one again, copied.
+        if self.gpu.failed.swap(false, Ordering::Relaxed) {
+            due.extend(self.surfaces.values().map(|s| s.wl.clone()));
+        }
+        for surface in due {
             if surface.is_alive() {
                 if let Some(s) = self.surfaces.get_mut(&surface.id()) {
                     s.commit = None;
@@ -1185,9 +1300,13 @@ fn shm_frame(
 }
 
 /// zwp_linux_dmabuf_v1 for GPU clients (Qt's RHI, Chromium, Mesa's EGL): only linear
-/// ARGB/XRGB8888, which the server can mmap and copy without a renderer of its own. The feedback
-/// names the render node, so Mesa picks the GPU and allocates linear buffers on it.
-fn dmabuf_global(state: &mut DmabufState, dh: &DisplayHandle) -> Option<DmabufGlobal> {
+/// ARGB/XRGB8888, which Rune imports (ARGB) or the server can mmap and copy without a renderer of
+/// its own (both). The feedback names the render node, so Mesa picks the GPU and allocates linear
+/// buffers on it. Returns the global and that node.
+fn dmabuf_global(
+    state: &mut DmabufState,
+    dh: &DisplayHandle,
+) -> (Option<DmabufGlobal>, Option<String>) {
     use std::os::unix::fs::MetadataExt;
     let node =
         std::env::var("CHATHUB_RENDER_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
@@ -1195,7 +1314,7 @@ fn dmabuf_global(state: &mut DmabufState, dh: &DisplayHandle) -> Option<DmabufGl
         Ok(m) => m.rdev(),
         Err(e) => {
             eprintln!("[comp] no render node {node}: {e}; dmabuf is not offered");
-            return None;
+            return (None, None);
         }
     };
     let formats =
@@ -1204,12 +1323,45 @@ fn dmabuf_global(state: &mut DmabufState, dh: &DisplayHandle) -> Option<DmabufGl
             modifier: Modifier::Linear,
         });
     match DmabufFeedbackBuilder::new(dev, formats).build() {
-        Ok(feedback) => Some(state.create_global_with_default_feedback::<Hub>(dh, &feedback)),
+        Ok(feedback) => (
+            Some(state.create_global_with_default_feedback::<Hub>(dh, &feedback)),
+            Some(node),
+        ),
         Err(e) => {
             eprintln!("[comp] dmabuf feedback: {e}");
-            None
+            (None, None)
         }
     }
+}
+
+/// `buf` as Rune imports it: one plane, linear, ARGB8888 (the caller checked the format). The
+/// descriptor is duplicated; the wl_buffer keeps its own.
+fn rune_buffer(buf: &Dmabuf) -> Result<rune_dmabuf::DmabufBuffer, String> {
+    if buf.num_planes() != 1 || buf.format().modifier != Modifier::Linear {
+        return Err(format!(
+            "dmabuf modifier {:?}, {} planes",
+            buf.format().modifier,
+            buf.num_planes()
+        ));
+    }
+    let fd = buf
+        .handles()
+        .next()
+        .ok_or("dmabuf without a plane")?
+        .try_clone_to_owned()
+        .map_err(|e| format!("dup dmabuf: {e}"))?;
+    let plane = rune_dmabuf::DmabufPlane {
+        fd,
+        offset: buf.offsets().next().unwrap_or(0),
+        stride: buf.strides().next().unwrap_or(0),
+        modifier: rune_dmabuf::DRM_FORMAT_MOD_LINEAR,
+    };
+    let size = buf.size();
+    rune_dmabuf::DmabufBuffer::new(
+        plane,
+        [size.w as u32, size.h as u32],
+        rune_dmabuf::DRM_FORMAT_ARGB8888,
+    )
 }
 
 /// Copies a linear ARGB/XRGB8888 dmabuf into a BGRA frame (DMA_BUF_IOCTL_SYNC around the read).
@@ -1264,6 +1416,22 @@ fn debug() -> bool {
     std::env::var_os("CHATHUB_DEBUG").is_some()
 }
 
+/// Notes how a surface's frames go to Rune: logged once when Rune first reads a buffer itself,
+/// and (CHATHUB_DEBUG) whenever a surface's way changes.
+fn note_via(surf: &mut Surf, via: String) {
+    if surf.via == via {
+        return;
+    }
+    static READ: std::sync::Once = std::sync::Once::new();
+    if via.ends_with("read by Rune") {
+        READ.call_once(|| eprintln!("[comp] Rune reads the apps' buffers on its GPU"));
+    }
+    if debug() {
+        eprintln!("[comp] surface {}: {via}", surf.id);
+    }
+    surf.via = via;
+}
+
 fn cursor_for(icon: CursorIcon) -> Cursor {
     match icon {
         CursorIcon::Text | CursorIcon::VerticalText => Cursor::Text,
@@ -1293,7 +1461,10 @@ impl CompositorHandler for Hub {
     }
     fn new_surface(&mut self, surface: &WlSurface) {
         add_destruction_hook(surface, |hub: &mut Hub, surface: &WlSurface| {
-            hub.surfaces.remove(&surface.id());
+            // Its last frame lets go of the app's buffer now, not when the scene does.
+            if let Some(s) = hub.surfaces.remove(&surface.id()) {
+                s.native.clear();
+            }
             hub.dirty = true;
         });
     }
@@ -1348,7 +1519,9 @@ impl CompositorHandler for Hub {
     }
 }
 impl BufferHandler for Hub {
-    fn buffer_destroyed(&mut self, _: &wl_buffer::WlBuffer) {}
+    fn buffer_destroyed(&mut self, buffer: &wl_buffer::WlBuffer) {
+        self.rune_buffers.remove(&buffer.id());
+    }
 }
 impl ShmHandler for Hub {
     fn shm_state(&self) -> &ShmState {
