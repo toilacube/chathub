@@ -12,6 +12,8 @@ Runs the release binary headless (Rune's `--realtime --script`) with:
 Then checks the log, the saved settings, the screenshots, and that no process is left behind.
 
   python3 -I tests/ui/run.py smoke [--lang vi] [--keep]
+  python3 -I tests/ui/run.py links     Messenger's links (its link shim, a popup that leaves the
+                                       site, a Facebook post) open in the system browser
   python3 -I tests/ui/run.py sleep     services fall asleep out of sight and wake when opened
   python3 -I tests/ui/run.py fit       a web page fits its pane at 1.25x (CHATHUB_TEST_SIZE=WxH)
   python3 -I tests/ui/run.py input     clipboard both ways, input method into foot and a web page
@@ -846,6 +848,15 @@ def run(name: str, lang: str, keep: bool) -> bool:
             ok = fail(f"the Settings switch did not turn Telegram's notifications off:\n{settings}")
         else:
             print("ok: a switch in Settings saved telegram notifications=false")
+    if name == "links":
+        # Messenger's link shim: the link itself goes out, the shim page never loads inside.
+        expect("[desktop] open https://example.com/shared?a=1&b=2", "shim link opened as its target")
+        if "[desktop] open https://l.messenger.com" in log:
+            ok = fail("the shim page itself was sent to the browser")
+        # A popup kept inside (a page of the service's own) whose next page is elsewhere.
+        expect("[desktop] open https://example.net/after-redirect", "popup that leaves sent to the browser")
+        # A Facebook post shared in a Messenger chat.
+        expect("[desktop] open https://www.facebook.com/share/v/chathubtest/", "Facebook post sent to the browser")
     if name == "sleep":
         expect("[chathub] whatsapp asleep", "WhatsApp fell asleep")
         expect("[chathub] x asleep", "X fell asleep")

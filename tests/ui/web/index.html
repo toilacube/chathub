@@ -17,6 +17,8 @@
   #field { position: absolute; left: 24px; top: 480px; width: 320px; height: 48px; box-sizing: border-box;
     font: 18px sans-serif; padding: 0 12px; border: 2px solid #2f6fde; border-radius: 10px; }
   #name { position: absolute; left: 24px; bottom: 24px; font: bold 28px sans-serif; color: #2f6fde; }
+  .links { position: absolute; left: 24px; top: 544px; width: 320px; }
+  .links a.btn { height: 40px; line-height: 40px; margin-bottom: 8px; font-size: 15px; background: #5b6b8c; }
   /* Chathub's light or dark choice reaches the page (CDP's emulated prefers-color-scheme). */
   @media (prefers-color-scheme: dark) {
     body { background: #16181d; color: #e8e8ea; }
@@ -34,6 +36,14 @@
 </div>
 <!-- A text field (window x=248, y=504): what is typed, composed or pasted into it reaches the log. -->
 <input id="field" placeholder="Type here">
+<!-- Links as Messenger writes them (window x=248, y=564/612/660): through its link shim, a page
+     of the service's own that then leaves, and a Facebook post. All three belong in the browser. -->
+<div class="links">
+  <a class="btn" id="shim" target="_blank" onclick="log('shim link')"
+    href="https://l.messenger.com/l.php?u=https%3A%2F%2Fexample.com%2Fshared%3Fa%3D1%26b%3D2&amp;h=AT0test">Link through l.messenger.com</a>
+  <a class="btn" id="leave" target="_blank" onclick="log('popup that leaves')" href="leave.html">Page that leaves the site</a>
+  <a class="btn" id="fb" target="_blank" onclick="log('facebook post')" href="https://www.facebook.com/share/v/chathubtest/">Facebook post</a>
+</div>
 <div id="out"></div>
 <div id="name"></div>
 <script>
