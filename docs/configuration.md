@@ -12,7 +12,7 @@ from the legacy Qt app's.
 | `CHATHUB_SETTINGS` | `~/.config/chathub-rune/settings.ini` | settings file |
 | `CHATHUB_WEB_PROFILE` | see above | Chromium user data directory |
 | `CHATHUB_DOWNLOADS` | `~/Downloads` | where downloads land |
-| `CHATHUB_CHROMIUM` | `/usr/lib/chromium/chromium`, else `/usr/lib/chromium-browser/chromium-browser`, else `/snap/bin/chromium`, else `chromium` on `PATH` | browser binary (the `/usr/lib` binaries run directly, so `chromium-flags.conf` stays out) |
+| `CHATHUB_CHROMIUM` | `/usr/lib/chromium/chromium`, else `/usr/lib/chromium-browser/chromium-browser`, else `/snap/bin/chromium`, else Google Chrome's `/opt/google/chrome/google-chrome`, else `chromium` on `PATH` | browser binary (the `/usr/lib` binaries run directly, so `chromium-flags.conf` stays out) |
 | `CHATHUB_WEB_FLAGS` | none | extra Chromium switches, e.g. `--disable-gpu` |
 | `CHATHUB_WEB_<ID>` | the service's site | web address of `MESSENGER`, `WHATSAPP` or `X` |
 | `CHATHUB_APP_<ID>` | the installed app | `"program args"` for `TELEGRAM`, `SLACK` or `ZALO` |

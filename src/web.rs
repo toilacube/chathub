@@ -61,12 +61,14 @@ InterestFeedContentSuggestions,PrivacySandboxSettings4,LensOverlay,HistoryEmbedd
 
 /// The browser binary itself: `/usr/bin/chromium` is a wrapper that also reads the user's
 /// `chromium-flags.conf` (their extensions would load into every service).
-/// Ubuntu's Chromium is the snap, `/snap/bin/chromium`.
+/// Ubuntu's Chromium is the snap, `/snap/bin/chromium`; a `.deb` Chromium on Ubuntu (the xtradeb
+/// PPA) lands where Debian's does. Without any Chromium, Google Chrome's `.deb` serves.
 pub fn default_program() -> String {
     for p in [
         "/usr/lib/chromium/chromium",
         "/usr/lib/chromium-browser/chromium-browser",
         "/snap/bin/chromium",
+        "/opt/google/chrome/google-chrome",
     ] {
         if std::path::Path::new(p).exists() {
             return p.into();

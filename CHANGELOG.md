@@ -11,6 +11,14 @@
   everything when Rune draws on another GPU or cannot read a buffer;
   `CHATHUB_DMABUF_COPY=1` brings back the old copy.
 
+- The `.deb` installs on Ubuntu 22.04 too: CI builds it on 22.04 (until now
+  on 24.04, which asked for glibc 2.39), checks that apt can install it there,
+  and attaches it to each published release with `SHA256SUMS`.
+
+- Ubuntu without snaps: the `.deb` takes `chromium` (Debian's, or the xtradeb
+  PPA's), Ubuntu's snap, or Google Chrome, and Chathub finds Google Chrome
+  when there is no Chromium.
+
 ## 0.4.0 (2026-12-07)
 
 - Inbox, step 3: Telegram through a new `telegram-cli` (TDLib, a Telegram

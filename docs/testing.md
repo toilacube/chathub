@@ -7,7 +7,8 @@ bin/test ui input      # the release build, then the scenarios named
 ```
 
 CI (`.github/workflows/ci.yml`) builds and runs the unit tests on every pull
-request. The UI tests need a GPU, Chromium and foot, so they run locally.
+request; `.github/workflows/deb.yml` builds the `.deb` on Ubuntu 22.04 and
+checks it installs there. The UI tests need a GPU, Chromium and foot, so they run locally.
 
 ## Unit tests
 
