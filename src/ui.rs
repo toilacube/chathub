@@ -1403,7 +1403,7 @@ fn convo_list(s: &Hub, p: &Palette, convos: &[crate::inbox::Conversation], w: f3
 /// to the chat in its app, and a reply field where the adapter can send.
 fn conversation(s: &Hub, p: &Palette, c: &crate::inbox::Conversation, back: bool) -> El {
     let Some(ib) = &s.inbox else { return el() };
-    let caps = ib.actions(c.adapter).map(|(caps, _)| caps);
+    let caps = ib.caps(c.adapter);
     let can_reply = caps.is_some_and(|k| k.reply) && c.chat.id.is_some();
     let service = service_name(s, &c.service);
     let last = c.last.clone();

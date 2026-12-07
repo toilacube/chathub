@@ -492,6 +492,12 @@ impl Inbox {
     }
 
     /// What an adapter can do and its work on chats, if it has any.
+    /// What the adapter can do, whether or not it has actions (opening a page's chat needs none).
+    pub fn caps(&self, adapter: &str) -> Option<Caps> {
+        let e = self.entries.iter().find(|e| e.adapter.name() == adapter)?;
+        Some(e.adapter.caps())
+    }
+
     pub fn actions(&self, adapter: &str) -> Option<(Caps, Arc<dyn Actions>)> {
         let e = self.entries.iter().find(|e| e.adapter.name() == adapter)?;
         Some((e.adapter.caps(), e.adapter.actions()?))
@@ -1128,7 +1134,11 @@ mod tests {
     #[test]
     fn lists_conversations_with_what_is_not_read() {
         let mut inbox = Inbox::new(
-            vec![Box::new(Talker), Box::new(Fake("a", &["slack"], 1))],
+            vec![
+                Box::new(Talker),
+                Box::new(Fake("a", &["slack"], 1)),
+                Box::new(WebNotify),
+            ],
             None,
         );
         inbox.accept(health("talker", true));
@@ -1170,6 +1180,10 @@ mod tests {
         assert_eq!(actions.send("g1", "hi"), Ok(()));
         assert!(inbox.actions("a").is_none());
         assert!(inbox.actions("nobody").is_none());
+        // A page's chat opens from the inbox with no actions: what the reply hint says.
+        assert!(inbox.actions("web-notify").is_none());
+        assert!(inbox.caps("web-notify").is_some_and(|c| c.open_chat && !c.reply));
+        assert!(inbox.caps("nobody").is_none());
     }
 
     #[test]
