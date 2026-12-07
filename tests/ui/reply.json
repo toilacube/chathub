@@ -24,7 +24,13 @@
   {"t": 32.0, "type": "type", "text": "FAIL test", "every": 0.03},
   {"t": 33.0, "type": "key", "name": "Enter"},
   {"t": 35.0, "type": "mark", "name": "06-not-sent"},
-  {"t": 35.5, "type": "key", "name": "Escape"},
-  {"t": 36.0, "type": "key", "name": "q", "ctrl": true},
-  {"t": 41.0, "type": "mark", "name": "99-end"}
+  {"t": 35.5, "type": "click", "key": "convo-2"},
+  {"t": 36.5, "type": "mark", "name": "07-telegram"},
+  {"t": 37.0, "type": "click", "key": "inbox-draft"},
+  {"t": 37.5, "type": "ime", "commit": "8h tối nhé"},
+  {"t": 38.5, "type": "key", "name": "Enter"},
+  {"t": 40.5, "type": "mark", "name": "08-telegram-sent"},
+  {"t": 41.0, "type": "key", "name": "Escape"},
+  {"t": 41.5, "type": "key", "name": "q", "ctrl": true},
+  {"t": 46.5, "type": "mark", "name": "99-end"}
 ]

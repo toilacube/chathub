@@ -1196,8 +1196,9 @@ fn setup(s: &mut Hub, waker: Waker) {
         )
     });
     // CHATHUB_INBOX=web: only the pages' notifications (tests that must not watch the session
-    // bus or the user's Zalo and Slack). CHATHUB_ZALO_CLI, CHATHUB_SLACK_CLI_BIN: zalo-cli's
-    // and slack-cli's paths (stand-ins in tests).
+    // bus or the user's Zalo, Slack and Telegram). CHATHUB_ZALO_CLI, CHATHUB_SLACK_CLI_BIN,
+    // CHATHUB_TELEGRAM_CLI_BIN: zalo-cli's, slack-cli's and telegram-cli's paths (stand-ins in
+    // tests).
     let mut adapters: Vec<Box<dyn inbox::Adapter>> = vec![Box::new(inbox::WebNotify)];
     if std::env::var("CHATHUB_INBOX").map_or(true, |v| v != "web") {
         adapters.push(Box::new(inbox::dbus::DesktopNotify::new(s.bus.clone())));
@@ -1205,6 +1206,8 @@ fn setup(s: &mut Hub, waker: Waker) {
         adapters.push(Box::new(inbox::zalo::ZaloCli::new(zalo_cli)));
         let slack_cli = std::env::var_os("CHATHUB_SLACK_CLI_BIN").map(PathBuf::from);
         adapters.push(Box::new(inbox::slack::SlackCli::new(slack_cli)));
+        let telegram_cli = std::env::var_os("CHATHUB_TELEGRAM_CLI_BIN").map(PathBuf::from);
+        adapters.push(Box::new(inbox::telegram::TelegramCli::new(telegram_cli)));
     }
     let mut ib = inbox::Inbox::new(adapters, files);
     for svc in s.model.services() {

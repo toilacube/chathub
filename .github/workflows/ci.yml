@@ -128,3 +128,46 @@ jobs:
         run: |
           rustup component add clippy
           cargo clippy --locked --all-targets -- -D warnings
+
+  telegram-cli:
+    name: telegram-cli build and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: telegram-cli
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            telegram-cli/target
+          key: telegram-cli-${{ runner.os }}-${{ hashFiles('telegram-cli/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: telegram-cli-${{ runner.os }}-
+
+      - name: Build
+        run: cargo build --locked
+
+      # TDLib is loaded at run time; the tests replace it with a script.
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Clippy
+        run: |
+          rustup component add clippy
+          cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Without TDLib it says where to get it
+        run: |
+          export TELEGRAM_CLI_HOME="$RUNNER_TEMP/tg"
+          ./target/debug/telegram-cli status 2>&1 | tee out.txt || true
+          grep -q "no Telegram app set up" out.txt
+          echo 0123456789abcdef0123456789abcdef | ./target/debug/telegram-cli setup --api-id 1 --api-hash -
+          ./target/debug/telegram-cli status 2>&1 | tee out.txt || true
+          grep -q "TDLib (libtdjson.so) is not installed" out.txt

@@ -27,9 +27,10 @@ from the legacy Qt app's.
 | `CHATHUB_HIBERNATE_MS` / `CHATHUB_HIBERNATE_CHECK_MS` | 15 min / 30 s | sleep timeout and how often it is checked |
 | `CHATHUB_DESKTOP=log` | off | log notifications and links instead of showing them; no tray |
 | `CHATHUB_DEBUG=1` | off | log commits, input, page logs and CDP traffic |
-| `CHATHUB_INBOX=web` | all adapters | the inbox watches only the pages' notifications: not the apps' desktop notifications, not zalo-cli or slack-cli ([inbox.md](inbox.md)) |
+| `CHATHUB_INBOX=web` | all adapters | the inbox watches only the pages' notifications: not the apps' desktop notifications, not zalo-cli, slack-cli or telegram-cli ([inbox.md](inbox.md)) |
 | `CHATHUB_ZALO_CLI` | `zalo-cli` on `PATH` or in `~/.local/bin` | the zalo-cli the inbox runs (a stand-in in tests) |
 | `CHATHUB_SLACK_CLI_BIN` | `slack-cli` on `PATH` or in `~/.local/bin` | the slack-cli the inbox runs (a stand-in in tests). Not `CHATHUB_SLACK_CLI`, which is the folder Settings → Slack CLI installs from |
+| `CHATHUB_TELEGRAM_CLI_BIN` | `telegram-cli` on `PATH` or in `~/.local/bin` | the telegram-cli the inbox runs (a stand-in in tests) |
 
 ## Where the desktop apps are found
 

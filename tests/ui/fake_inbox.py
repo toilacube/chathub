@@ -17,9 +17,13 @@
   fake_inbox.py slack-cli <tmp> -w dsAI send C42 -   takes the text on stdin; one with FAIL in it
                                           fails as Slack's not_in_channel would
   fake_inbox.py slack-out <tmp> ...       a slack-cli that is not signed in: says so and exits
+  fake_inbox.py telegram-cli <tmp> --json watch   one message in the group Nhóm Dev
+  fake_inbox.py telegram-cli <tmp> --json read -n N -- -1001234
+  fake_inbox.py telegram-cli <tmp> send -- -1001234 -   takes the text on stdin
+  fake_inbox.py telegram-out <tmp> ...    a telegram-cli with no app set up: says so and exits
 
-Each run of zalo-cli and slack-cli is written to <tmp>/inbox-calls, each text sent to
-<tmp>/sent (JSON lines). Nothing is read from or sent to a real Zalo or Slack. `<tmp>` also puts
+Each run of zalo-cli, slack-cli and telegram-cli is written to <tmp>/inbox-calls, each text sent
+to <tmp>/sent (JSON lines). Nothing is read from or sent to a real Zalo, Slack or Telegram. `<tmp>` also puts
 the test's directory in the command line, so a stand-in left running shows up as left behind.
 The bus roles need PyGObject (python3-gi).
 """
@@ -127,6 +131,36 @@ if role == "slack-cli":
         print(f"sent to #dev in dsAI ({len(text)} characters)")
         sys.exit(0)
     sys.exit(f"slack-cli stand-in: unexpected {args}")
+
+TG_CHAT = {"id": "-1001234", "name": "Nhóm Dev", "kind": "group"}
+TG_NEW = {"id": "3145728", "time": "2026-12-07T02:00:00.000Z", "from": "77", "fromName": "Bình",
+          "text": "tối nay họp lúc mấy giờ?"}
+
+if role == "telegram-out":
+    log_call()
+    sys.exit("error: no Telegram app set up: create one at https://my.telegram.org, then "
+             "telegram-cli setup --api-id <id> --api-hash -")
+
+if role == "telegram-cli":
+    log_call()
+    if args == ["--json", "watch"]:
+        time.sleep(3)  # before Zalo's and Slack's: listed after them
+        say({**TG_NEW, "chat": TG_CHAT})
+        time.sleep(600)
+        sys.exit(0)
+    if args[:3] == ["--json", "read", "-n"] and args[4:] == ["--", "-1001234"]:
+        older = {"id": "2097152", "time": "2026-12-07T01:30:00.000Z", "from": "me",
+                 "fromName": "Lê", "text": "mai họp nhé, em gửi [file: agenda.pdf]"}
+        mine = [{"id": f"40{i:05d}", "time": t, "from": "me", "fromName": "Lê", "text": x}
+                for i, (t, x) in enumerate(sent("telegram", "-1001234"))]
+        say({"chat": TG_CHAT, "messages": [older, TG_NEW] + mine, "hasMore": True})
+        sys.exit(0)
+    if args == ["send", "--", "-1001234", "-"]:
+        text = sys.stdin.read()
+        keep("telegram", "-1001234", text)
+        print("sent to Nhóm Dev (4000000)")
+        sys.exit(0)
+    sys.exit(f"telegram-cli stand-in: unexpected {args}")
 
 import gi  # noqa: E402
 

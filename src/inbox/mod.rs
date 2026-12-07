@@ -13,9 +13,10 @@
 //! | `desktop-notify` | telegram, slack, zalo | 10 | the apps' desktop notifications, heard by Chathub's bus proxy (`dbus.rs`) |
 //! | `zalo-cli` | zalo | 50 | `zalo-cli watch --json`; history and reply (`zalo.rs`) |
 //! | `slack-cli` | slack | 50 | `slack-cli --json watch`; history and reply (`slack.rs`) |
+//! | `telegram-cli` | telegram | 50 | `telegram-cli --json watch` (TDLib); history and reply (`telegram.rs`) |
 //!
-//! A port of a service to a real API (Telegram over TDLib, Slack's Web API) is one more adapter
-//! with a higher priority: nothing else changes.
+//! A port of a service to a real API is one more adapter with a higher priority: nothing else
+//! changes.
 //!
 //! The feed is a JSON Lines file next to the control socket (`feed_path`), private to the user
 //! and gone at logout ($XDG_RUNTIME_DIR), with the adapters' state beside it (`status_path`).
@@ -24,6 +25,7 @@
 pub mod cli;
 pub mod dbus;
 pub mod slack;
+pub mod telegram;
 pub mod zalo;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -782,6 +784,7 @@ pub fn from_json(v: &Value) -> Option<Message> {
         "desktop-notify" => "desktop-notify",
         "zalo-cli" => "zalo-cli",
         "slack-cli" => "slack-cli",
+        "telegram-cli" => "telegram-cli",
         _ => "other",
     };
     Some(Message {
@@ -1266,7 +1269,8 @@ mod tests {
 
     /// The real zalo-cli and slack-cli, on the user's own chats only (Zalo's My Documents,
     /// Slack's DM with oneself): reads back, sends two lines, finds them in the history.
-    /// Needs Zalo running and Slack signed in: `cargo test -- --ignored sends_to_my_own_chats`.
+    /// Needs Zalo running, Slack signed in and telegram-cli signed in:
+    /// `cargo test -- --ignored sends_to_my_own_chats`.
     #[test]
     #[ignore]
     fn sends_to_my_own_chats() {
@@ -1308,6 +1312,22 @@ mod tests {
         let slack = slack::SlackCli::new(None).actions().unwrap();
         slack.send(&chat, &stamp).unwrap();
         assert!(found(&slack, &chat), "not in the DM with myself");
+
+        // Saved Messages: "me" there is the chat with the user's own id.
+        let program = std::env::var_os("CHATHUB_TELEGRAM_CLI_BIN").map(PathBuf::from);
+        let mut cmd = Command::new(
+            program
+                .clone()
+                .or_else(|| find_in_path("telegram-cli"))
+                .unwrap(),
+        );
+        cmd.args(["--json", "read", "me", "-n", "1"]);
+        let v: Value = serde_json::from_str(&run(cmd, None, CLI_TIMEOUT).unwrap()).unwrap();
+        assert_eq!(v["chat"]["kind"], "saved");
+        let chat = v["chat"]["id"].as_str().unwrap().to_string();
+        let telegram = telegram::TelegramCli::new(program).actions().unwrap();
+        telegram.send(&chat, &stamp).unwrap();
+        assert!(found(&telegram, &chat), "not in Saved Messages");
     }
 
     #[test]
