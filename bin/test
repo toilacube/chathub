@@ -24,7 +24,7 @@ fi
 if [ "$what" = all ] || [ "$what" = ui ]; then
     cargo build --release --locked
     if [ "$what" = all ]; then
-        python3 -I tests/ui/run.py smoke sleep fit input ime-v1 zalo appearance
+        python3 -I tests/ui/run.py smoke sleep fit input ime-v1 zalo slack appearance
         python3 -I tests/ui/run.py smoke --lang vi
     else
         [ $# -gt 0 ] || set -- smoke

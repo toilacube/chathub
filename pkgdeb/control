@@ -4,7 +4,7 @@ Architecture: @ARCH@
 Maintainer: toilacube <toilacube@users.noreply.github.com>
 Installed-Size: @SIZE@
 Depends: libc6 (>= @GLIBC@), libgcc-s1, libxkbcommon0, libwayland-client0, libvulkan1, mesa-vulkan-drivers | vulkan-icd, libfontconfig1, libfreetype6, chromium-browser | chromium, wl-clipboard, libnotify-bin, xdg-utils
-Suggests: telegram-desktop, fcitx5
+Suggests: telegram-desktop, fcitx5, libsecret-tools
 Section: net
 Priority: optional
 Homepage: https://github.com/toilacube/chathub

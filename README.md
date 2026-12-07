@@ -73,8 +73,15 @@ edit, react, files, schedule, drafts, Later, reminders, status, channels, a
 terminal UI (`slack-cli tui`) and an MCP server (`slack-cli mcp`). It uses the
 Slack app's own session, so there is nothing to install in the workspace.
 
+Chathub's packages bring slack-cli and its `slack` skill
+(`/usr/lib/chathub/slack-cli`). **Settings → Slack CLI** shows whether they
+and the MCP server are there and who slack-cli is signed in as, and sets them
+up like the Zalo CLI card: a `~/.local/bin/slack-cli` link (unless a
+slack-cli is on `PATH` already), the skill linked into each Claude Code config
+dir, and `claude mcp add --scope user slack -- slack-cli mcp` for each.
+
 ```sh
-slack-cli/bin/install            # build, ~/.local/bin/slack-cli, the Claude Code skill
+slack-cli/bin/install            # from a checkout: build, ~/.local/bin/slack-cli, the skill
 slack-cli unread                 # what is unread, mentions first
 slack-cli read '#general' --since 1d
 slack-cli reply '<message link>' 'ok, em xem'
@@ -99,6 +106,7 @@ slack-cli tui
 | Unit tests | ✅ | ✅ |
 | Headless UI scenarios: smoke (en, vi), sleep, fit, input, ime-v1 | ✅ | ✅ (Chromium snap) |
 | Settings → Zalo CLI (headless `zalo` scenario, stand-in zalo-linux and `claude`) | ✅ | not tested |
+| Settings → Slack CLI (headless `slack` scenario, stand-in slack-cli and `claude`) | ✅ | not tested |
 | Light/dark different from the desktop (headless `appearance` scenario; real Telegram and X switching live, headless) | ✅ | not tested |
 | Telegram, Slack, Zalo inside the window | ✅ daily use | ✅ Telegram and Slack snaps, first screen |
 | Web services, badges, notifications, links, downloads | ✅ daily use | ✅ headless |

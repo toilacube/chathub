@@ -58,13 +58,14 @@ stand-ins wrote, and that no process is left behind.
 | `input` | Copy in an app → desktop clipboard; copy on the desktop → `Ctrl+Shift+V` in foot and `Ctrl+V` in a web page; Vietnamese from the input method into foot and into a web page (preedit, then commit); an app that copied restarts and its copy still pastes |
 | `ime-v1` | Vietnamese into an Electron 22 window over text-input v1, as Zalo gets it |
 | `zalo` | Settings → Zalo CLI: installs zalo-cli and zalo-mcp, links the skills into two Claude Code config dirs, adds the MCP server to both through a stand-in `claude`, copies the example commands to the fake clipboard. Chathub runs with a home of the test's own (a stand-in Zalo for Linux install in it) and a `PATH` without your zalo-cli and claude |
+| `slack` | Settings → Slack CLI: links `~/.local/bin/slack-cli` to the slack-cli Chathub came with (a stand-in bundle through `CHATHUB_SLACK_CLI`), links the `slack` skill into two Claude Code config dirs, adds `slack-cli mcp` to both, shows who the stand-in slack-cli says is signed in (made up, no real Slack is read), copies the example commands. Same throwaway home and `PATH` as `zalo` |
 | `appearance` | Settings → Appearance. System follows the fake portal from dark to light; Dark holds while the desktop flips twice; System again follows it. Checks Chathub's look, the test page's `prefers-color-scheme`, and what the desktop app on Chathub's bus hears (`SettingChanged` from the portal's name, `ReadOne`, `ReadAll`): the desktop's change, Chathub's dark, nothing of the two flips, the desktop again. Skipped without `dbus-daemon` or PyGObject (`python3-gi`) |
 | `perf` | CPU and memory per phase, startup times, frame times ([performance.md](performance.md)) |
 
 ```sh
 cargo build --release
 python3 -I tests/ui/run.py smoke [--lang vi] [--keep]
-python3 -I tests/ui/run.py sleep fit input ime-v1 zalo appearance
+python3 -I tests/ui/run.py sleep fit input ime-v1 zalo slack appearance
 CHATHUB_TEST_SIZE=2048x1152 CHATHUB_TEST_SCALE=1.25 CHATHUB_PERF_FPS=60 python3 -I tests/ui/run.py perf
 ```
 
