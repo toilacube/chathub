@@ -84,6 +84,8 @@ pub struct Service {
     pub spec: Spec,
     pub enabled: bool,
     pub notifications: bool,
+    /// Its new messages go to the inbox.
+    pub inbox: bool,
     pub sound: bool,
     pub hibernate: bool,
     pub sleeping: bool,
@@ -244,6 +246,7 @@ impl Model {
                 Service {
                     enabled: ini.bool(&format!("{id}/enabled"), true),
                     notifications: ini.bool(&format!("{id}/notifications"), true),
+                    inbox: ini.bool(&format!("{id}/inbox"), true),
                     sound: ini.bool(&format!("{id}/sound"), true),
                     hibernate: ini.bool(&format!("{id}/hibernate"), false),
                     zoom: ini.f64(&format!("{id}/zoom"), 1.0).clamp(0.5, 3.0),
@@ -415,6 +418,12 @@ impl Model {
     pub fn set_notifications(&mut self, row: usize, on: bool) {
         self.services[row].notifications = on;
         self.save(row, "notifications", on);
+    }
+
+    /// Whether the service's new messages go to the inbox.
+    pub fn set_inbox(&mut self, row: usize, on: bool) {
+        self.services[row].inbox = on;
+        self.save(row, "inbox", on);
     }
 
     pub fn set_sound(&mut self, row: usize, on: bool) {

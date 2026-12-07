@@ -1,0 +1,15 @@
+[
+  {"t": 7.0, "type": "click", "x": 32, "y": 196},
+  {"t": 11.0, "type": "click", "x": 248, "y": 124},
+  {"t": 13.0, "type": "mark", "name": "01-badge"},
+  {"t": 13.5, "type": "click", "key": "tool-inbox"},
+  {"t": 15.0, "type": "mark", "name": "02-inbox"},
+  {"t": 15.5, "type": "click", "key": "inbox-0"},
+  {"t": 17.5, "type": "mark", "name": "03-opened"},
+  {"t": 18.0, "type": "key", "name": ",", "ctrl": true},
+  {"t": 19.0, "type": "click", "key": "set-zalo-inbox"},
+  {"t": 20.0, "type": "mark", "name": "04-settings"},
+  {"t": 20.5, "type": "key", "name": "Escape"},
+  {"t": 21.0, "type": "key", "name": "q", "ctrl": true},
+  {"t": 26.0, "type": "mark", "name": "99-end"}
+]

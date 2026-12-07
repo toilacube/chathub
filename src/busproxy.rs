@@ -15,6 +15,9 @@
 //! Only the thread reading the bus writes the bus's messages and the answers to the app, in the
 //! bus's order (an answer never overtakes the reply to the app's Hello); announcements of a new
 //! choice come from one thread, in the order the choices were made.
+//!
+//! The proxy also hears the desktop notifications the apps send (`Notify` calls, which go on to
+//! the desktop untouched) and hands them to the inbox (`on_notify`, inbox/dbus.rs).
 
 use std::collections::HashMap;
 use std::io;
@@ -37,6 +40,21 @@ use crate::dbus::{
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 /// A connection that has not finished the handshake by then is dropped.
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
+
+/// A desktop notification an app sent through the proxy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notification {
+    /// The process on the other end of the app's connection.
+    pub pid: Option<u32>,
+    /// The connection's own count, with `pid` unique while the app runs.
+    pub serial: u32,
+    pub app: String,
+    pub summary: String,
+    pub body: String,
+}
+
+pub type OnNotify = Arc<dyn Fn(Notification) + Send + Sync>;
 
 pub struct Proxy {
     shared: Arc<Shared>,
@@ -49,6 +67,7 @@ struct Shared {
     upstream: String,
     state: Mutex<State>,
     debug: bool,
+    notify: Mutex<Option<OnNotify>>,
 }
 
 struct State {
@@ -75,6 +94,7 @@ enum Asked {
 struct Client {
     /// The app's end. Everything for the app is written here, under this lock.
     out: Mutex<UnixStream>,
+    pid: Option<u32>,
     /// The app reads or listens for the portal's settings, so it hears when the choice changes.
     listens: AtomicBool,
     serial: AtomicU32,
@@ -119,6 +139,10 @@ fn address_of(path: &Path) -> String {
 }
 
 fn peer_uid(s: &UnixStream) -> Option<u32> {
+    peer_cred(s).map(|c| c.uid)
+}
+
+fn peer_cred(s: &UnixStream) -> Option<libc::ucred> {
     // SAFETY: getsockopt fills at most `len` bytes of a ucred.
     let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = size_of::<libc::ucred>() as libc::socklen_t;
@@ -131,7 +155,7 @@ fn peer_uid(s: &UnixStream) -> Option<u32> {
             &mut len,
         )
     };
-    (r == 0).then_some(cred.uid)
+    (r == 0).then_some(cred)
 }
 
 impl Proxy {
@@ -149,6 +173,7 @@ impl Proxy {
                 clients: Vec::new(),
             }),
             debug: std::env::var_os("CHATHUB_DEBUG").is_some(),
+            notify: Mutex::new(None),
         });
         let (announce, todo) = mpsc::channel();
         std::thread::Builder::new()
@@ -190,6 +215,12 @@ impl Proxy {
     /// What the apps put in `DBUS_SESSION_BUS_ADDRESS`.
     pub fn address(&self) -> String {
         address_of(&self.path)
+    }
+
+    /// Who hears the apps' desktop notifications (None: no one). Called on the thread reading
+    /// that app, so it must not block.
+    pub fn on_notify(&self, f: Option<OnNotify>) {
+        *self.shared.notify.lock().unwrap() = f;
     }
 
     /// The desktop's scheme and the portal's name, as the desktop watcher hears them. While the
@@ -284,6 +315,9 @@ fn serve(sh: &Arc<Shared>, mut app: UnixStream) -> io::Result<()> {
     app.set_write_timeout(Some(SEND_TIMEOUT))?;
     let client = Arc::new(Client {
         out: Mutex::new(app.try_clone()?),
+        pid: peer_cred(&app)
+            .and_then(|c| u32::try_from(c.pid).ok())
+            .filter(|&p| p > 0),
         listens: AtomicBool::new(false),
         serial: AtomicU32::new(0),
         asked: Mutex::new(HashMap::new()),
@@ -332,12 +366,37 @@ fn from_app(sh: &Shared, client: &Client, mut app: Reader, bus: &UnixStream) -> 
                 && h.interface.as_deref() == Some(SETTINGS)
             {
                 note(sh, client, &m);
+            } else if h.is(NOTIFICATIONS, "Notify") {
+                notified(sh, client, &m);
             }
         }
         // Every call goes on to the bus; the answer comes back through `from_bus`.
         dbus::send(bus.as_raw_fd(), &m.bytes, &m.fds)?;
     }
     Ok(())
+}
+
+/// A Notify call (app, replaces id, icon, summary, body, ...): tells whoever listens.
+fn notified(sh: &Shared, client: &Client, m: &Message) {
+    let Some(f) = sh.notify.lock().unwrap().clone() else {
+        return;
+    };
+    if !m.header.signature.starts_with("susss") {
+        return;
+    }
+    let mut r = m.body();
+    let (Ok(app), Ok(_), Ok(_), Ok(summary), Ok(body)) =
+        (r.string(), r.u32(), r.string(), r.string(), r.string())
+    else {
+        return;
+    };
+    f(Notification {
+        pid: client.pid,
+        serial: m.header.serial,
+        app: app.into(),
+        summary: summary.into(),
+        body: body.into(),
+    });
 }
 
 /// A call to the portal's Settings: remembers the ones whose answers may get the forced scheme.
@@ -1155,6 +1214,58 @@ mod tests {
         if let Some(out) = busctl {
             assert_eq!(out, "v s \"prefer-light\"");
         }
+    }
+
+    #[test]
+    fn hears_the_apps_notifications() {
+        let dir = crate::testutil::tempdir("busproxy-notify");
+        let Some(bus) = private_bus(&dir) else {
+            eprintln!("SKIP: no dbus-daemon");
+            return;
+        };
+        let proxy = Proxy::start(&dir.join("proxy"), bus.address.clone()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        proxy.on_notify(Some(Arc::new(move |n| {
+            let _ = tx.lock().unwrap().send(n);
+        })));
+        let mut app = Conn::open(&proxy.address(), WAIT).unwrap();
+        let notify = |app: &mut Conn, summary: &str| {
+            let mut w = Wr::default();
+            w.string("Telegram Desktop");
+            w.u32(0);
+            w.string("");
+            w.string(summary);
+            w.string("xin chào");
+            let at = w.array_start("s");
+            w.array_end(at);
+            let at = w.array_start("{sv}");
+            w.array_end(at);
+            w.u32(u32::MAX); // -1: the server's timeout
+            // No notification server on this bus: the call still passed through, so an error.
+            let answer = app.call(
+                NOTIFICATIONS,
+                "/org/freedesktop/Notifications",
+                NOTIFICATIONS,
+                "Notify",
+                "susssasa{sv}i",
+                &w.b,
+                WAIT,
+            );
+            let e = answer.unwrap_err().to_string();
+            assert!(e.contains("ServiceUnknown"), "{e}");
+        };
+        notify(&mut app, "Nguyễn A");
+        let n = rx.recv_timeout(WAIT).unwrap();
+        assert_eq!(
+            (n.app.as_str(), n.summary.as_str(), n.body.as_str()),
+            ("Telegram Desktop", "Nguyễn A", "xin chào")
+        );
+        assert_eq!(n.pid, Some(std::process::id()));
+        // No one listening: nothing heard, the call still goes through.
+        proxy.on_notify(None);
+        notify(&mut app, "B");
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
     #[test]

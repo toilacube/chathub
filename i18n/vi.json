@@ -1,4 +1,10 @@
 {
+  "Inbox": "Hộp thư",
+  "Inbox: new messages from every service": "Hộp thư: tin mới từ mọi service",
+  "No messages yet. New messages from every service show up here.": "Chưa có tin nào. Tin mới từ mọi service sẽ hiện ở đây.",
+  "You": "Anh",
+  "desktop notifications": "thông báo desktop",
+  "page notifications": "thông báo của trang",
   "%1 (Ctrl+%2)": "%1 (Ctrl+%2)",
   "%1 as %2": "%1: %2",
   "%1 exists and was not made by Zalo for Linux; left as it is.": "%1 đã có sẵn và không phải do Zalo for Linux tạo; em để nguyên.",

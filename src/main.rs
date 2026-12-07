@@ -16,6 +16,7 @@ mod control;
 mod dbus;
 mod desktop;
 mod i18n;
+mod inbox;
 mod ini;
 mod keymap;
 mod layout;
@@ -59,6 +60,7 @@ pub enum Overlay {
     None,
     Settings,
     Help,
+    Inbox,
 }
 
 /// The service menu (right-click on a sidebar button), in window points.
@@ -107,6 +109,8 @@ pub struct Hub {
     /// The session bus the apps use; None without a session bus.
     bus: Option<Arc<busproxy::Proxy>>,
     sent_appearance: Option<(bool, appearance::Choice)>,
+    /// New messages from every service (`inbox`); its adapters start with the compositor.
+    pub inbox: Option<inbox::Inbox>,
 }
 
 impl Hub {
@@ -390,6 +394,9 @@ impl Hub {
     }
 
     pub fn quit(&mut self) {
+        if let Some(ib) = &mut self.inbox {
+            ib.stop();
+        }
         if self.compositor_running {
             // The compositor stops the apps and the browser, then quits the app (`quit_done`).
             self.quit_sent = true;
@@ -487,6 +494,10 @@ impl Hub {
                 let Some(row) = self.model.index_of(&service) else {
                     return;
                 };
+                // Every notification goes to the inbox, whatever reaches the desktop.
+                let m =
+                    inbox::web_message(&service, &session, index, &title, &body, model::now_ms());
+                self.on_inbox(inbox::Event::Message(m));
                 if !self.model.should_notify(row, self.active) {
                     return;
                 }
@@ -541,6 +552,55 @@ impl Hub {
     }
 
     /// A `--start|--stop|--state <app>` command from another process; the compositor answers.
+    fn on_inbox(&mut self, ev: inbox::Event) {
+        let Some(ib) = &mut self.inbox else { return };
+        if ib.accept(ev) && self.overlay == Overlay::Inbox {
+            // Looking at it: nothing is new.
+            ib.unseen = 0;
+        }
+    }
+
+    pub fn toggle_inbox(&mut self) {
+        self.menu = None;
+        self.overlay = if self.overlay == Overlay::Inbox {
+            Overlay::None
+        } else {
+            if let Some(ib) = &mut self.inbox {
+                ib.unseen = 0;
+            }
+            Overlay::Inbox
+        };
+    }
+
+    /// A message picked in the inbox: its service, and for a page notification its chat.
+    pub fn open_message(&mut self, m: &inbox::Message) {
+        let Some(row) = self.model.index_of(&m.service) else {
+            return;
+        };
+        self.overlay = Overlay::None;
+        if !self.model.service(row).enabled {
+            return;
+        }
+        if self.model.service(row).sleeping {
+            self.model.wake(row);
+        }
+        self.open(row);
+        if let inbox::Open::WebNotification { session, index } = &m.open {
+            self.send(Input::Web(web::Request::ClickNotification {
+                session: session.clone(),
+                index: *index,
+            }));
+        }
+    }
+
+    pub fn set_inbox(&mut self, row: usize, on: bool) {
+        self.model.set_inbox(row, on);
+        let id = self.id(row);
+        if let Some(ib) = &mut self.inbox {
+            ib.set_muted(&id, !on);
+        }
+    }
+
     fn command(&mut self, verb: String, app: String, reply: std::sync::mpsc::Sender<String>) {
         let Some(row) = self.model.index_of(&app) else {
             let _ = reply.send(format!("error unknown app {app}"));
@@ -907,6 +967,31 @@ fn setup(s: &mut Hub, waker: Waker) {
     let bound = served
         .map_err(|e| eprintln!("[chathub] no control socket: {e}"))
         .ok();
+    // The inbox writes its feed only when this Chathub owns the control socket: a second one
+    // must not write into the first one's.
+    let files = bound.as_ref().map(|_| {
+        (
+            inbox::feed_path(&start.socket),
+            inbox::status_path(&start.socket),
+        )
+    });
+    // CHATHUB_INBOX=web: only the pages' notifications (tests that must not watch the session
+    // bus or the user's Zalo). CHATHUB_ZALO_CLI: zalo-cli's path (a stand-in in tests).
+    let mut adapters: Vec<Box<dyn inbox::Adapter>> = vec![Box::new(inbox::WebNotify)];
+    if std::env::var("CHATHUB_INBOX").map_or(true, |v| v != "web") {
+        adapters.push(Box::new(inbox::dbus::DesktopNotify::new(s.bus.clone())));
+        let zalo_cli = std::env::var_os("CHATHUB_ZALO_CLI").map(PathBuf::from);
+        adapters.push(Box::new(inbox::zalo::ZaloCli::new(zalo_cli)));
+    }
+    let mut ib = inbox::Inbox::new(adapters, files);
+    for svc in s.model.services() {
+        ib.set_muted(svc.spec.id, !svc.inbox);
+    }
+    ib.start(Arc::new({
+        let handle = handle.clone();
+        move |ev| handle.update(move |s: &mut Hub, _| s.on_inbox(ev))
+    }));
+    s.inbox = Some(ib);
     let quit_done = Box::new({
         let handle = handle.clone();
         let done = s.comp_done.clone();
@@ -1050,6 +1135,9 @@ fn env_path(name: &str, default: impl FnOnce() -> PathBuf) -> PathBuf {
 /// The app quits some other way than Ctrl+Q or the tray (the session ends): the apps and the
 /// browser are stopped before it goes.
 fn on_quit(s: &mut Hub, _: &mut Tx) {
+    if let Some(ib) = &mut s.inbox {
+        ib.stop();
+    }
     if !s.compositor_running {
         return;
     }
@@ -1077,6 +1165,10 @@ fn main() {
     {
         let socket = apps::socket_name(&apps::system_env());
         std::process::exit(control::send(&socket, &args));
+    }
+    if args.first().is_some_and(|a| a == "--inbox") {
+        let socket = apps::socket_name(&apps::system_env());
+        std::process::exit(inbox::cli::run(&socket, &args[1..]));
     }
     // A second launch hands over to the running Chathub (which shows its window) and exits.
     let instance =
@@ -1220,6 +1312,7 @@ fn main() {
         desktop,
         bus,
         sent_appearance: None,
+        inbox: None,
     })
     .run();
 }

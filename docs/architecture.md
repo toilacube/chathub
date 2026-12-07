@@ -45,12 +45,13 @@ clients of the compositor (socket chathub-rune-$USER)
 | `src/desktop.rs` | Notifications (`notify-send`) and links (`xdg-open`) |
 | `src/theme.rs` | The Omarchy accent color |
 | `src/appearance.rs` | The light or dark choice (System, Light, Dark) and the desktop's color scheme from the portal |
-| `src/busproxy.rs` | The apps' session bus: a proxy that answers and announces the portal's color scheme as Chathub chose it |
+| `src/busproxy.rs` | The apps' session bus: a proxy that answers and announces the portal's color scheme as Chathub chose it, and hears the apps' desktop notifications for the inbox |
 | `src/dbus.rs` | Just enough D-Bus for the two above: the wire format, authentication, fd passing, a blocking client |
 | `src/i18n.rs` | The Vietnamese catalog (`i18n/vi.json`) |
 | `src/status.rs` | Status lines for the services (starting, crashed, missing) |
 | `src/ini.rs` | The settings file |
 | `src/clitools.rs` | Settings → Zalo CLI and Slack CLI: finds and installs zalo-cli / slack-cli, their Claude Code skills and MCP servers; asks slack-cli who it is signed in as |
+| `src/inbox/` | The inbox: the `Adapter` trait, one adapter per way of watching (`dbus.rs`, `zalo.rs`, the pages' notifications), the feed file and `chathub --inbox` (`cli.rs`). See [inbox.md](inbox.md) |
 | `inject/` | Scripts added to every web page: `badge.js` (unread counts), `notify-shim.js` (notifications) |
 
 ## The compositor
@@ -186,3 +187,6 @@ becomes the compositor's selection, so the other apps can still paste it.
 `$XDG_RUNTIME_DIR/chathub-rune-$USER.control`, mode 0600, peer uid checked.
 One line per connection: `start|stop|state telegram|slack|zalo`, answered
 `ok[ text]` or `error text`. `chathub --start zalo` is the client.
+
+The inbox's feed and state sit beside it: `<socket>.inbox.jsonl` and
+`<socket>.inbox.json` ([inbox.md](inbox.md)).
