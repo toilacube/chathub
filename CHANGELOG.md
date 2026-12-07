@@ -18,6 +18,11 @@
 - Ubuntu without snaps: the `.deb` takes `chromium` (Debian's, or the xtradeb
   PPA's), Ubuntu's snap, or Google Chrome, and Chathub finds Google Chrome
   when there is no Chromium.
+- `slack-cli/`: Slack from the terminal, in Rust (it replaces the Node
+  slack-cli). The old commands, plus replies, edit, delete, reactions, pins,
+  mark read, file download, scheduled messages, drafts, Later, reminders,
+  mentions, followed threads, status, presence, notification pause, people,
+  profiles, channel management, a terminal UI and an MCP server.
 
 ## 0.2.0 (2026-12-06)
 

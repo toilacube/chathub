@@ -39,6 +39,8 @@ How the pieces fit: [docs/architecture.md](docs/architecture.md).
 - `chathub --start|--stop|--state telegram|slack|zalo` for scripts.
 - [zalo-cli](#zalo-cli): Zalo from the terminal and from Claude Code, through
   the Zalo in Chathub, set up from Settings.
+- [slack-cli](#slack-cli): Slack from the terminal, a terminal UI and an MCP
+  server, signed in through the Slack app in Chathub.
 
 ## zalo-cli
 
@@ -61,6 +63,22 @@ zalo-cli chats                   # conversations, newest first
 zalo-cli read <chat> --since 7d  # a name, any unique part, accents optional
 zalo-cli send <chat> "text"      # sends as you
 zalo-cli watch                   # new messages as they come
+```
+
+## slack-cli
+
+[`slack-cli/`](slack-cli/README.md) is Slack from the terminal, as you, in
+every workspace the Slack app is signed in to: read, search, send, reply,
+edit, react, files, schedule, drafts, Later, reminders, status, channels, a
+terminal UI (`slack-cli tui`) and an MCP server (`slack-cli mcp`). It uses the
+Slack app's own session, so there is nothing to install in the workspace.
+
+```sh
+slack-cli/bin/install            # build, ~/.local/bin/slack-cli, the Claude Code skill
+slack-cli unread                 # what is unread, mentions first
+slack-cli read '#general' --since 1d
+slack-cli reply '<message link>' 'ok, em xem'
+slack-cli tui
 ```
 
 ## Supported
