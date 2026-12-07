@@ -56,7 +56,10 @@ pub fn catalog() -> Vec<Spec> {
             name: "Messenger",
             url: "https://www.messenger.com/",
             color: "#A033FF",
-            hosts: &["messenger.com", "facebook.com"],
+            // facebook.com is left out: the posts and reels shared in a chat belong in the
+            // browser. Signing in (a facebook.com page in Messenger's own window) is unaffected:
+            // Chathub sends out only new windows, and refuses only an AI agent's Page.navigate.
+            hosts: &["messenger.com"],
             native: false,
         },
         Spec {
@@ -926,7 +929,9 @@ mod tests {
         assert!(!m.keeps_inside(whatsapp, "https://notwhatsapp.com/"));
         // The desktop apps open their links themselves.
         assert!(!m.keeps_inside(id("slack"), "https://acme.slack.com/"));
-        assert!(m.keeps_inside(messenger, "https://www.facebook.com/messages/t/1"));
+        assert!(m.keeps_inside(messenger, "https://www.messenger.com/t/1"));
+        // A post or reel shared in a chat opens in the browser.
+        assert!(!m.keeps_inside(messenger, "https://www.facebook.com/share/v/1abc/"));
         assert!(m.keeps_inside(messenger, "about:blank"));
         // X's shortened links lead elsewhere, so they open in the browser.
         assert!(m.keeps_inside(x, "https://x.com/i/chat"));

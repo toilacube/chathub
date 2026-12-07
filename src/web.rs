@@ -141,6 +141,71 @@ impl WebService {
     }
 }
 
+/// Where a link really goes. Messenger and Facebook send a chat's links through their link shim
+/// (`https://l.messenger.com/l.php?u=<link>&h=…`, also l.facebook.com and lm.facebook.com), a
+/// page of their own that then leaves for the link: judged by its own host it would stay inside.
+/// A shim link it cannot vouch for goes on to Facebook's "Leaving Facebook" page
+/// (`https://www.facebook.com/flx/warn/?u=<link>`): the link is what opens there too.
+fn destination(url: &str) -> String {
+    unshim(url).unwrap_or_else(|| url.to_string())
+}
+
+fn unshim(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let (path, query) = rest[rest.find('/')?..].split_once('?')?;
+    let shim = match host_of(url).as_str() {
+        "l.messenger.com" | "l.facebook.com" | "lm.facebook.com" => path == "/l.php",
+        "www.facebook.com" | "facebook.com" | "m.facebook.com" => {
+            matches!(path, "/flx/warn/" | "/flx/warn")
+        }
+        _ => false,
+    };
+    if !shim {
+        return None;
+    }
+    let query = query.split('#').next().unwrap_or_default();
+    let link = query.split('&').find_map(|kv| kv.strip_prefix("u="))?;
+    percent_decode(link).filter(|l| !l.is_empty())
+}
+
+/// A query value, decoded: `%XX` escapes and `+` for a space. None if it is not UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = b
+            .get(i + 1..i + 3)
+            .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (b[i], hex) {
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 3;
+            }
+            (b'+', _) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// A sign-in page (Google, Apple, Microsoft): its popup may pass through other hosts on its way
+/// back to the service (Google sets its cookies through youtube.com), so it is never sent out.
+fn is_sign_in(url: &str) -> bool {
+    let host = host_of(url);
+    AUTH_HOSTS
+        .iter()
+        .any(|h| host == *h || host.ends_with(&format!(".{h}")))
+}
+
 #[derive(Clone, Debug)]
 pub enum Event {
     Badge {
@@ -737,6 +802,8 @@ fn read_loop(
 ) {
     let mut downloads: HashMap<String, (String, String)> = HashMap::new();
     let mut unknown: HashSet<String> = HashSet::new();
+    // Popups kept inside on their first page: their later pages are checked too.
+    let mut followed: HashSet<String> = HashSet::new();
     let mut buf = Vec::new();
     let debug = std::env::var_os("CHATHUB_DEBUG").is_some();
     loop {
@@ -817,17 +884,21 @@ fn read_loop(
                 let main = sh.main_session(&service).is_none();
                 if !main {
                     let svc = sh.services.iter().find(|s| s.id == service).cloned();
+                    let dest = destination(&url);
                     if url.is_empty() || url == "about:blank" {
                         unknown.insert(tid.clone());
-                    } else if svc.is_some_and(|s| !s.keeps_inside(&url)) {
+                    } else if svc.is_some_and(|s| !s.keeps_inside(&dest)) {
                         emit(Event::Popup {
                             service,
-                            url,
+                            url: dest,
                             external: true,
                         });
                         wire.send(None, "Target.closeTarget", json!({ "targetId": tid }));
                         continue;
                     } else {
+                        if !is_sign_in(&url) {
+                            followed.insert(tid.clone());
+                        }
                         emit(Event::Popup {
                             service: service.clone(),
                             url: url.clone(),
@@ -866,21 +937,44 @@ fn read_loop(
                 let info = &p["targetInfo"];
                 let tid = info["targetId"].as_str().unwrap_or_default().to_string();
                 let url = info["url"].as_str().unwrap_or_default();
-                if unknown.contains(&tid) && !url.is_empty() && url != "about:blank" {
-                    unknown.remove(&tid);
-                    let Some((service, _, _)) = sh.pages.get(&tid).cloned() else {
-                        continue;
-                    };
-                    let svc = sh.services.iter().find(|s| s.id == service).cloned();
-                    let external = svc.is_some_and(|s| !s.keeps_inside(url));
+                if url.is_empty() || url == "about:blank" {
+                    continue;
+                }
+                // A popup's first page (it opened blank), or a later one of a popup kept inside
+                // (a page of the service's that leaves for a link): outside, it goes to the
+                // browser and the popup closes, as it would have had it opened there.
+                let first = unknown.remove(&tid);
+                if !first && !followed.contains(&tid) {
+                    continue;
+                }
+                // A popup of the service's that moves on to sign in is left to the sign-in.
+                if !first && is_sign_in(url) {
+                    followed.remove(&tid);
+                    continue;
+                }
+                let Some((service, _, _)) = sh.pages.get(&tid).cloned() else {
+                    continue;
+                };
+                let svc = sh.services.iter().find(|s| s.id == service).cloned();
+                let dest = destination(url);
+                let external = svc.is_some_and(|s| !s.keeps_inside(&dest));
+                if external {
+                    followed.remove(&tid);
+                    emit(Event::Popup {
+                        service,
+                        url: dest,
+                        external: true,
+                    });
+                    wire.send(None, "Target.closeTarget", json!({ "targetId": tid }));
+                } else if first {
+                    if !is_sign_in(url) {
+                        followed.insert(tid.clone());
+                    }
                     emit(Event::Popup {
                         service,
                         url: url.to_string(),
-                        external,
+                        external: false,
                     });
-                    if external {
-                        wire.send(None, "Target.closeTarget", json!({ "targetId": tid }));
-                    }
                 }
             }
             "Target.detachedFromTarget" | "Target.targetDestroyed" => {
@@ -894,6 +988,7 @@ fn read_loop(
                 if let Some(tid) = tid {
                     sh.pages.remove(&tid);
                     unknown.remove(&tid);
+                    followed.remove(&tid);
                 }
             }
             "Runtime.consoleAPICalled" => {
@@ -1011,6 +1106,69 @@ mod tests {
         let local = svc("messenger", "file:///tmp/t/index.html", &[]);
         assert!(local.keeps_inside("file:///tmp/t/popup.html"));
         assert!(!local.keeps_inside("https://example.com/"));
+    }
+
+    #[test]
+    fn sees_through_the_link_shim() {
+        // As Messenger writes a chat's link (seen in Chathub's Messenger history).
+        assert_eq!(
+            destination("https://l.messenger.com/l.php?u=https%3A%2F%2Fbahao.site%2F&h=AUBHnnh-b1"),
+            "https://bahao.site/"
+        );
+        assert_eq!(
+            destination(
+                "https://l.facebook.com/l.php?h=x&u=https%3A%2F%2Fa.example%2Fp%3Fq%3D1%26r%3D2#f"
+            ),
+            "https://a.example/p?q=1&r=2"
+        );
+        assert_eq!(
+            destination(
+                "https://lm.facebook.com/l.php?u=https%3A%2F%2Fvi.wikipedia.org%2Fwiki%2FH%C3%A0_N%E1%BB%99i"
+            ),
+            "https://vi.wikipedia.org/wiki/Hà_Nội"
+        );
+        // Where l.messenger.com sends a link it cannot vouch for (seen in the links UI test).
+        assert_eq!(
+            destination(
+                "https://www.facebook.com/flx/warn/?u=https%3A%2F%2Fexample.com%2Fshared%3Fa%3D1%26b%3D2&h=AUC"
+            ),
+            "https://example.com/shared?a=1&b=2"
+        );
+        // Anything else is itself: another path or host, no link, a broken escape.
+        for url in [
+            "https://l.messenger.com/other?u=https%3A%2F%2Fa.example%2F",
+            "https://evil.example/l.php?u=https%3A%2F%2Fa.example%2F",
+            "https://www.facebook.com/l.php?u=https%3A%2F%2Fa.example%2F",
+            "https://l.messenger.com.evil.example/l.php?u=https%3A%2F%2Fa.example%2F",
+            "http://l.messenger.com/l.php?u=https%3A%2F%2Fa.example%2F",
+            "https://l.messenger.com/l.php?h=x",
+            "https://l.messenger.com/l.php?u=%FF",
+            "https://www.messenger.com/t/1",
+        ] {
+            assert_eq!(destination(url), url);
+        }
+        assert_eq!(percent_decode("a+b%2"), Some("a b%2".into()));
+        // "+1" is no hex escape, though u8::from_str_radix would read it as one.
+        assert_eq!(percent_decode("%+1"), Some("% 1".into()));
+        // The shim's own host stays inside Messenger; where it leads does not.
+        let messenger = svc(
+            "messenger",
+            "https://www.messenger.com/",
+            &["messenger.com"],
+        );
+        let shim = "https://l.messenger.com/l.php?u=https%3A%2F%2Fbahao.site%2F&h=A";
+        assert!(messenger.keeps_inside(shim));
+        assert!(!messenger.keeps_inside(&destination(shim)));
+        let inner = "https://l.messenger.com/l.php?u=https%3A%2F%2Fwww.messenger.com%2Ft%2F1";
+        assert!(messenger.keeps_inside(&destination(inner)));
+    }
+
+    #[test]
+    fn knows_sign_in_pages() {
+        assert!(is_sign_in("https://accounts.google.com/o/oauth2/auth"));
+        assert!(is_sign_in("https://appleid.apple.com/auth/authorize"));
+        assert!(!is_sign_in("https://www.messenger.com/groupcall/1"));
+        assert!(!is_sign_in("https://accounts.google.com.evil.example/"));
     }
 
     #[test]

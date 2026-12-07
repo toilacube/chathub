@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Leaving</title>
+<!-- A page of the service's own that sends the visitor on to a link elsewhere, as Messenger's
+     link shim does: the popup opens inside, then its next page is outside. -->
+<body style="margin:0;font:22px sans-serif;background:#ffd6d6;display:grid;place-items:center;height:100vh">
+  Leaving for example.net…
+  <script>setTimeout(() => location.replace('https://example.net/after-redirect'), 300);</script>
+</body>

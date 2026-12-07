@@ -56,6 +56,7 @@ stand-ins wrote, and that no process is left behind.
 | --- | --- |
 | `smoke` | Start, a web service, a badge from `setAppBadge`, a notification, an external link, a download, split view and dragging the divider, the context menu, open beside, a crashing app (exit code and stderr shown), settings, help, `Ctrl+Shift+L` to light (`appearance=light`), `Ctrl+1`, typing into an app, and `chathub --state/--stop/--start` from another process |
 | `smoke --lang vi` | The same in Vietnamese |
+| `links` | Links in a web service go to the system browser and the service stays on screen: a link through Messenger's link shim (`l.messenger.com/l.php?u=…`, which sends a link it cannot vouch for on to Facebook's `flx/warn` page) opens as the link it carries, a popup of the service's own page that then leaves the site goes out and closes, a Facebook post shared in Messenger goes out |
 | `sleep` | Two web services falling asleep after 3 s out of sight, waking one by clicking it, do not disturb |
 | `fit` | A zoomed web page fits its pane on a 2560×1440 monitor at 1.25× |
 | `input` | Copy in an app → desktop clipboard; copy on the desktop → `Ctrl+Shift+V` in foot and `Ctrl+V` in a web page; Vietnamese from the input method into foot and into a web page (preedit, then commit); an app that copied restarts and its copy still pastes |
@@ -72,7 +73,7 @@ stand-ins wrote, and that no process is left behind.
 ```sh
 cargo build --release
 python3 -I tests/ui/run.py smoke [--lang vi] [--keep]
-python3 -I tests/ui/run.py sleep fit input ime-v1 zalo slack appearance inbox reply gpu agents
+python3 -I tests/ui/run.py links sleep fit input ime-v1 zalo slack appearance inbox reply gpu agents
 CHATHUB_DMABUF_COPY=1 python3 -I tests/ui/run.py gpu   # the CPU copy Chathub falls back to
 CHATHUB_TEST_SIZE=2048x1152 CHATHUB_TEST_SCALE=1.25 CHATHUB_PERF_FPS=60 python3 -I tests/ui/run.py perf
 ```
