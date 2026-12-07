@@ -205,16 +205,38 @@ impl Bridge {
             let Some(b) = inner.browser.as_ref().filter(|_| !inner.clients.is_empty()) else {
                 return Vec::new();
             };
-            let targets: Vec<String> = inner
-                .clients
+            // Sessions with a command still waiting: one may take longer than DRIVING (a wait
+            // for something on the page).
+            let busy: Vec<(u64, &str)> = inner
+                .pending
                 .values()
-                .flat_map(|c| {
-                    c.sessions
-                        .iter()
-                        .filter(|(s, _)| c.used.get(*s).is_some_and(|t| t.elapsed() < DRIVING))
-                        .map(|(_, (t, _))| t.clone())
+                .filter_map(|p| match p {
+                    Pending::Reply {
+                        client,
+                        session: Some(s),
+                        ..
+                    } => Some((*client, s.as_str())),
+                    _ => None,
                 })
                 .collect();
+            let mut targets = Vec::new();
+            for (&id, c) in &inner.clients {
+                for s in c.sessions.keys() {
+                    let recent = c.used.get(s).is_some_and(|t| t.elapsed() < DRIVING);
+                    if !recent && !busy.contains(&(id, s.as_str())) {
+                        continue;
+                    }
+                    // The session's page, and the pages it is inside (an iframe's service).
+                    let mut s = s.as_str();
+                    for _ in 0..=c.sessions.len() {
+                        let Some((t, parent)) = c.sessions.get(s) else {
+                            break;
+                        };
+                        targets.push(t.clone());
+                        s = parent;
+                    }
+                }
+            }
             (targets, b.lookup.clone())
         };
         // The lookup takes the web side's lock: never while holding the bridge's.
@@ -269,6 +291,9 @@ impl Bridge {
                 }) => {
                     if let Some(c) = inner.clients.get_mut(&client) {
                         c.in_flight = c.in_flight.saturating_sub(1);
+                        if let Some(s) = &session {
+                            c.mark_used(s);
+                        }
                     }
                     let mut out = json!({ "id": id });
                     for k in ["result", "error"] {
@@ -286,7 +311,7 @@ impl Bridge {
                     ) {
                         let parent = session.unwrap_or_else(|| c.root.clone().unwrap_or_default());
                         c.sessions.insert(sid.to_string(), (t, parent));
-                        c.used.insert(sid.to_string(), Instant::now());
+                        c.mark_used(sid);
                     }
                     inner.deliver(client, out);
                 }
@@ -340,17 +365,6 @@ impl Bridge {
 
     /// One agent's connection, from its HTTP upgrade to its close.
     fn serve(&self, stream: TcpStream, port: u16, token: &str) {
-        // 127.0.0.1 is every user's: only programs running as the user get in, even one that
-        // learned the secret (another user can read an agent's command line with `ps`).
-        // SAFETY: geteuid has no preconditions.
-        let me = unsafe { libc::geteuid() };
-        if peer_uid(&stream) != Some(me) {
-            let mut w = &stream;
-            let _ = w.write_all(
-                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
-            return;
-        }
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         let _ = stream.set_nodelay(true);
         let Ok(write_half) = stream.try_clone() else {
@@ -362,7 +376,20 @@ impl Bridge {
             Ok(h) => h,
             Err(_) => return,
         };
-        let key = match check_upgrade(&head, port, token) {
+        // 127.0.0.1 is every user's: only programs running as the user get in, even one that
+        // learned the secret (another user can read an agent's command line with `ps`). Asked
+        // only of a request with the secret: reading the socket table costs more. The table is
+        // read in pieces and may miss a socket once under churn.
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        let checked = check_upgrade(&head, port, token).and_then(|key| {
+            let peer = reader.get_ref();
+            match peer_uid(peer).or_else(|| peer_uid(peer)) {
+                Some(uid) if uid == me => Ok(key),
+                _ => Err("403 Forbidden"),
+            }
+        });
+        let key = match checked {
             Ok(k) => k,
             Err(status) => {
                 let _ = w.write_all(
@@ -535,7 +562,16 @@ impl Bridge {
                 .to_ascii_lowercase();
             let web = matches!(scheme.as_str(), "https" | "http" | "file");
             let svc = target.as_deref().zip(lookup).and_then(|(t, f)| f(t));
-            if let Some(svc) = svc.filter(|s| !web || !plain_url(url) || !s.keeps_inside(url)) {
+            if svc.is_some() && web && !plain_url(url) {
+                return Some(error(
+                    id,
+                    -32000,
+                    &format!(
+                        "Chathub: Page.navigate to {url:?} is refused: no \\ or control characters in a URL, and no space or % in its host"
+                    ),
+                ));
+            }
+            if let Some(svc) = svc.filter(|s| !web || !s.keeps_inside(url)) {
                 return Some(error(
                     id,
                     -32000,
@@ -559,9 +595,7 @@ impl Bridge {
             ));
         }
         c.in_flight += 1;
-        if session != root {
-            c.used.insert(session.clone(), Instant::now());
-        }
+        c.mark_used(&session);
         let our = inner.take_id();
         inner.pending.insert(
             our,
@@ -583,6 +617,16 @@ impl Bridge {
             return Some(error(id, -32000, &format!("Chathub: {e}")));
         }
         None
+    }
+}
+
+impl Client {
+    /// The agent used one of its sessions now. Only a session it still has: one that closed
+    /// meanwhile is not kept.
+    fn mark_used(&mut self, session: &str) {
+        if self.sessions.contains_key(session) {
+            self.used.insert(session.to_string(), Instant::now());
+        }
     }
 }
 
@@ -733,7 +777,11 @@ pub fn refused(method: &str, params: &Value) -> Option<&'static str> {
         | "CacheStorage.deleteCache"
         | "CacheStorage.deleteEntry"
         | "ServiceWorker.unregister"
-        | "ServiceWorker.stopAllWorkers" => "is refused: it would sign you out",
+        | "ServiceWorker.stopAllWorkers"
+        | "Storage.runBounceTrackingMitigations" => "is refused: it would sign you out",
+        "Fetch.fulfillRequest" | "Fetch.continueResponse" if sets_cookie(params) => {
+            "is refused with a Set-Cookie header: it could sign you out"
+        }
         "Target.attachToTarget" if params["flatten"] != json!(true) => {
             "needs flatten: true through Chathub"
         }
@@ -753,16 +801,30 @@ pub fn refused(method: &str, params: &Value) -> Option<&'static str> {
     })
 }
 
+/// A response an agent makes up (`Fetch`) that sets cookies: it can expire the sign-in one.
+/// Headers in binary form are not read, so they count as setting one.
+fn sets_cookie(params: &Value) -> bool {
+    params.get("binaryResponseHeaders").is_some()
+        || params["responseHeaders"].as_array().is_some_and(|hs| {
+            hs.iter().any(|h| {
+                h["name"]
+                    .as_str()
+                    .is_some_and(|n| n.trim().eq_ignore_ascii_case("set-cookie"))
+            })
+        })
+}
+
 /// A URL whose host Chromium reads as `host_of` does. Chromium takes `\` for `/` in http(s)
 /// URLs and drops tabs and newlines, so `https://evil.example\@www.messenger.com/` would pass
-/// for messenger.com and load evil.example; a `%` in the host is decoded by Chromium only.
+/// for messenger.com and load evil.example; a `%` in the host is decoded by Chromium only. A
+/// space in the path or query is fine (Chromium escapes it).
 fn plain_url(url: &str) -> bool {
     let authority = url.split_once("://").map_or("", |(_, rest)| {
         rest.split(['/', '?', '#']).next().unwrap_or("")
     });
     let host = authority.rsplit('@').next().unwrap_or("");
-    !url.chars()
-        .any(|c| c == '\\' || c.is_whitespace() || c.is_control())
+    !url.chars().any(|c| c == '\\' || c.is_control())
+        && !authority.chars().any(char::is_whitespace)
         && !host.contains('%')
 }
 
@@ -770,15 +832,19 @@ fn plain_url(url: &str) -> bool {
 /// table: the peer's socket is the one whose local end is the connection's remote one and the
 /// other way round. None when the table cannot tell.
 fn peer_uid(stream: &TcpStream) -> Option<u32> {
-    let (ours, theirs) = (
-        stream.local_addr().ok()?.port(),
-        stream.peer_addr().ok()?.port(),
-    );
-    // 127.0.0.1 as the table prints it (little- or big-endian), also inside an IPv6 one.
-    let is = |addr: &str, port: u16| {
+    let (std::net::SocketAddr::V4(ours), std::net::SocketAddr::V4(theirs)) =
+        (stream.local_addr().ok()?, stream.peer_addr().ok()?)
+    else {
+        return None;
+    };
+    // The table prints an IPv4 address as the 32-bit word in memory, in hex; tcp6 as four of
+    // them, an IPv4 client of a dual-stack socket as ::ffff:a.b.c.d.
+    let is = |addr: &str, want: std::net::SocketAddrV4| {
         let (ip, p) = addr.rsplit_once(':').unwrap_or_default();
-        u16::from_str_radix(p, 16) == Ok(port)
-            && (ip.ends_with("0100007F") || ip.ends_with("7F000001"))
+        let v4 = format!("{:08X}", u32::from_ne_bytes(want.ip().octets()));
+        let mapped = format!("{:08X}", u32::from_ne_bytes([0, 0, 0xff, 0xff]));
+        u16::from_str_radix(p, 16) == Ok(want.port())
+            && (ip == v4 || ip == format!("{}{mapped}{v4}", "0".repeat(16)))
     };
     for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
         let Ok(text) = std::fs::read_to_string(table) else {
@@ -1049,6 +1115,27 @@ mod tests {
             ),
             None
         );
+        // A made-up response may not set cookies.
+        let set_cookie = json!({ "requestId": "R", "responseCode": 200,
+            "responseHeaders": [{ "name": "Set-Cookie", "value": "c_user=; Max-Age=0" }] });
+        assert!(refused("Fetch.fulfillRequest", &set_cookie).is_some());
+        assert!(refused("Fetch.continueResponse", &set_cookie).is_some());
+        assert!(
+            refused(
+                "Fetch.fulfillRequest",
+                &json!({ "requestId": "R", "binaryResponseHeaders": "" })
+            )
+            .is_some()
+        );
+        assert_eq!(
+            refused(
+                "Fetch.fulfillRequest",
+                &json!({ "requestId": "R", "responseCode": 200,
+                    "responseHeaders": [{ "name": "Content-Type", "value": "text/html" }] })
+            ),
+            None
+        );
+        assert!(refused("Storage.runBounceTrackingMitigations", &none).is_some());
         assert!(refused("Target.setAutoAttach", &json!({ "autoAttach": true })).is_some());
         assert_eq!(
             refused("Target.setAutoAttach", &json!({ "autoAttach": false })),
@@ -1059,6 +1146,8 @@ mod tests {
     #[test]
     fn takes_only_urls_whose_host_chromium_reads_the_same() {
         assert!(plain_url("https://www.messenger.com/t/123?x=a%20b"));
+        // Chromium escapes a space in the query; agents write them.
+        assert!(plain_url("https://x.com/search?q=rust lang"));
         // Encoded in the user part, the host is still messenger.com.
         assert!(plain_url("https://evil.example%2F@www.messenger.com/"));
         for url in [
@@ -1066,11 +1155,93 @@ mod tests {
             "https://evil.example\\.messenger.com/",
             "https://evil.example\t@www.messenger.com/",
             "https://evil.example\n.messenger.com/",
+            "https://evil.example @www.messenger.com/",
             "https://evil%2Eexample.messenger.com/",
             "https://www.messenger.com%2eevil.example/",
         ] {
             assert!(!plain_url(url), "{url:?}");
         }
+    }
+
+    #[test]
+    fn keeps_drawing_only_what_an_agent_uses() {
+        let bridge = Bridge::default();
+        let (pipe, _rx) = std::sync::mpsc::channel();
+        let svc = |id: &str| WebService {
+            id: id.into(),
+            url: String::new(),
+            hosts: vec![],
+        };
+        let lookup: Lookup = Arc::new(move |t| match t {
+            "PAGE" => Some(svc("messenger")),
+            "PAGE2" => Some(svc("whatsapp")),
+            "PAGE3" => Some(svc("x")),
+            _ => None,
+        });
+        bridge.browser_up(pipe, lookup);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (out, _frames) = std::sync::mpsc::sync_channel(QUEUE);
+        let long_ago = Instant::now().checked_sub(DRIVING * 2).unwrap();
+        let mut inner = bridge.inner.lock().unwrap();
+        let s = |t: &str, p: &str| (t.to_string(), p.to_string());
+        inner.clients.insert(
+            1,
+            Client {
+                out,
+                stream,
+                root: Some("ROOT".into()),
+                sessions: HashMap::from([
+                    // Messenger: auto-attached and idle, but a command waits in its iframe.
+                    ("S1".into(), s("PAGE", "ROOT")),
+                    ("S2".into(), s("FRAME", "S1")),
+                    // WhatsApp: used a while ago.
+                    ("S3".into(), s("PAGE2", "ROOT")),
+                    // X: attached and never used.
+                    ("S4".into(), s("PAGE3", "ROOT")),
+                ]),
+                used: HashMap::from([("S3".into(), long_ago)]),
+                in_flight: 1,
+            },
+        );
+        inner.pending.insert(
+            FIRST_ID + 1,
+            Pending::Reply {
+                client: 1,
+                id: json!(1),
+                session: Some("S2".into()),
+                attaches: None,
+            },
+        );
+        drop(inner);
+        assert_eq!(bridge.driven(), ["messenger"]);
+        // The waiting command is answered: the frame was used just now, and so its page draws.
+        assert!(bridge.route(&json!({ "id": FIRST_ID + 1, "result": {} })));
+        assert_eq!(bridge.driven(), ["messenger"]);
+        // A command into X.
+        bridge
+            .inner
+            .lock()
+            .unwrap()
+            .clients
+            .get_mut(&1)
+            .unwrap()
+            .mark_used("S4");
+        assert_eq!(bridge.driven(), ["messenger", "x"]);
+        // Not a session it does not have.
+        bridge
+            .inner
+            .lock()
+            .unwrap()
+            .clients
+            .get_mut(&1)
+            .unwrap()
+            .mark_used("GONE");
+        assert!(
+            !bridge.inner.lock().unwrap().clients[&1]
+                .used
+                .contains_key("GONE")
+        );
     }
 
     #[test]
