@@ -1,7 +1,8 @@
 //! `chathub --start|--stop|--state <app>`: asks the running Chathub to start, turn off or
 //! report one of its desktop apps, as the Qt app's command (zalo-cli uses it). One line over a
 //! Unix socket next to the Wayland socket: "<verb> <app>\n", answered "ok[ <text>]" or
-//! "error <text>".
+//! "error <text>". `chathub --cdp-url` ("cdp-url\n") answers with the AI agents' address, so only
+//! the same user learns it.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -104,20 +105,24 @@ impl Bound {
 
 /// The client side: sends one command and returns the process exit code.
 pub fn send(socket: &str, args: &[String]) -> i32 {
-    if args.len() != 2 {
-        eprintln!("usage: chathub --start|--stop|--state telegram|slack|zalo");
-        return 2;
-    }
-    let verb = args[0].trim_start_matches("--");
+    let line = match args {
+        [flag] if flag == CDP_URL_FLAG => CDP_URL.to_string(),
+        [verb, app] if verb != CDP_URL_FLAG => {
+            format!("{} {app}", verb.trim_start_matches("--"))
+        }
+        _ => {
+            eprintln!(
+                "usage: chathub --start|--stop|--state telegram|slack|zalo\n       chathub --cdp-url"
+            );
+            return 2;
+        }
+    };
     let Ok(mut stream) = UnixStream::connect(path(socket)) else {
         eprintln!("Chathub is not running");
         return 3;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
-    if stream
-        .write_all(format!("{verb} {}\n", args[1]).as_bytes())
-        .is_err()
-    {
+    if stream.write_all(format!("{line}\n").as_bytes()).is_err() {
         eprintln!("Chathub is not running");
         return 3;
     }
@@ -139,6 +144,10 @@ pub fn send(socket: &str, args: &[String]) -> i32 {
     );
     1
 }
+
+/// `chathub --cdp-url`: the AI agents' address (`src/agents.rs`), sent as this line.
+pub const CDP_URL_FLAG: &str = "--cdp-url";
+pub const CDP_URL: &str = "cdp-url";
 
 /// What a command line asks for: (verb, app), or an error to send back.
 pub fn parse(line: &str) -> Result<(&str, &str), String> {
@@ -164,12 +173,19 @@ mod tests {
         // SAFETY: tests that read XDG_RUNTIME_DIR run in this module only.
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
         let socket = format!("chathub-test-{}", std::process::id());
-        let bound = serve(&socket, |line| match parse(&line) {
-            Ok(("state", app)) => format!("ok {app} running"),
-            Ok(_) => "ok".into(),
-            Err(e) => e,
+        let bound = serve(&socket, |line| {
+            if line == CDP_URL {
+                return "ok ws://127.0.0.1:1/devtools/browser/x".into();
+            }
+            match parse(&line) {
+                Ok(("state", app)) => format!("ok {app} running"),
+                Ok(_) => "ok".into(),
+                Err(e) => e,
+            }
         })
         .unwrap();
+        assert_eq!(send(&socket, &["--cdp-url".into()]), 0);
+        assert_eq!(send(&socket, &["--cdp-url".into(), "zalo".into()]), 2);
         // A second Chathub on the same socket cannot bind, and leaves the first one's alone.
         assert!(serve(&socket, |_| "ok".into()).is_err());
         assert!(path(&socket).exists());

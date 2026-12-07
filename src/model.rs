@@ -219,6 +219,7 @@ pub struct Model {
     split_ratio: f64,
     dnd: bool,
     appearance: Choice,
+    agents: bool,
     hibernate_after_ms: i64,
     clock: Box<dyn Fn() -> i64>,
 }
@@ -275,6 +276,7 @@ impl Model {
                     Choice::System
                 },
             ),
+            agents: ini.bool("agentAccess", false),
             hibernate_after_ms: 15 * 60 * 1000,
             clock,
             ini,
@@ -323,6 +325,10 @@ impl Model {
     }
     pub fn appearance(&self) -> Choice {
         self.appearance
+    }
+    /// AI agents may use the web services (Settings → AI agents). Off unless turned on.
+    pub fn agent_access(&self) -> bool {
+        self.agents
     }
     pub fn hibernate_minutes(&self) -> i64 {
         self.hibernate_after_ms / 60_000
@@ -385,6 +391,11 @@ impl Model {
     pub fn set_appearance(&mut self, c: Choice) {
         self.appearance = c;
         self.ini.set("appearance", c.key());
+    }
+
+    pub fn set_agent_access(&mut self, on: bool) {
+        self.agents = on;
+        self.ini.set("agentAccess", on);
     }
 
     pub fn set_enabled(&mut self, row: usize, on: bool) {
@@ -799,8 +810,11 @@ mod tests {
             m.set_current(m.index_of("telegram").unwrap());
             assert_eq!(m.appearance(), Choice::System);
             m.set_appearance(Choice::Dark);
+            assert!(!m.agent_access(), "agents stay out unless let in");
+            m.set_agent_access(true);
         }
         let m = Model::new(Some(&path));
+        assert!(m.agent_access());
         let at = |id: &str| m.service(m.index_of(id).unwrap());
         assert!(!at("slack").notifications);
         assert!(!at("slack").sound);

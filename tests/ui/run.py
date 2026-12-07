@@ -18,7 +18,7 @@ Then checks the log, the saved settings, the screenshots, and that no process is
   python3 -I tests/ui/run.py ime-v1    input method into Electron 22 (Zalo's text-input v1)
   python3 -I tests/ui/run.py zalo      Settings' Zalo CLI card installs zalo-cli, the skills and
                                        the MCP server into a home of the test's own
-  python3 -I tests/ui/run.py slack    the same for Settings' Slack CLI card and the slack-cli
+  python3 -I tests/ui/run.py slack   the same for Settings' Slack CLI card and the slack-cli
                                        Chathub came with (a stand-in)
   python3 -I tests/ui/run.py appearance  System / Light / Dark: Chathub, the web pages and a
                                        desktop app on a private bus with a fake portal whose
@@ -32,6 +32,9 @@ Then checks the log, the saved settings, the screenshots, and that no process is
   python3 -I tests/ui/run.py gpu       a Chromium app window as Telegram: its GPU buffers reach the
                                        screen in the right colours and place, read by Rune itself
                                        (CHATHUB_DMABUF_COPY=1: copied on the CPU instead)
+  python3 -I tests/ui/run.py agents    Settings' AI agents switch: an agent (agent_client.py)
+                                       drives Messenger on `chathub --cdp-url`, is refused what
+                                       would break Chathub, and is cut off when it is turned off
   python3 -I tests/ui/run.py perf      CPU and memory per phase, startup times, frame times;
                                        CHATHUB_TEST_SIZE=WxH (logical), CHATHUB_TEST_SCALE,
                                        CHATHUB_PERF_FPS (2 by default; 60 for a monitor's pace).
@@ -470,6 +473,112 @@ def electron_runtime(electron: Path, app: Path, dest: Path) -> Path:
     return dest / electron.name
 
 
+AGENT = [sys.executable, "-I", str(HERE / "agent_client.py")]
+
+
+def cdp_url(env: dict) -> tuple[int, str, str]:
+    r = subprocess.run([str(BIN), "--cdp-url"], env=env, capture_output=True, timeout=30)
+    print(f"[ui] chathub --cdp-url -> {r.returncode} {r.stdout.decode().strip()[:40]!r}")
+    return r.returncode, r.stdout.decode().strip(), r.stderr.decode().strip()
+
+
+def agents_timeline(start: float, env: dict, out: Path) -> dict:
+    """The `agents` scenario's side: an AI agent asks for the address while access is off (t=5),
+    drives Messenger once Settings turned it on (t=12), and holds a second connection open that
+    turning access off again (t=32.5) must close."""
+    at = lambda t: time.sleep(max(0.0, start + t - time.time()))
+    got = {}
+    at(5.0)
+    got["before"] = cdp_url(env)
+    at(12.0)
+    got["on"] = cdp_url(env)
+    url = got["on"][1]
+    if got["on"][0] != 0 or not url.startswith("ws://127.0.0.1:"):
+        return got
+    holder = subprocess.Popen(AGENT + ["hold", url], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True)
+    got["held"] = holder.stdout.readline().strip()
+    try:
+        r = subprocess.run(AGENT + ["drive", url, str(out)], capture_output=True, text=True, timeout=14)
+        got["drive"] = json.loads(r.stdout) if r.returncode == 0 else {"error": r.stderr[-2000:]}
+    except subprocess.TimeoutExpired as e:
+        steps = (e.stderr or b"").decode(errors="replace").splitlines()[-3:]
+        got["drive"] = {"error": f"the agent took more than 14 s, last at {steps}"}
+    print(f"[ui] agent: {json.dumps(got['drive'], ensure_ascii=False)}")
+    at(35.0)
+    got["after"] = cdp_url(env)
+    try:
+        got["hold"] = json.loads(holder.communicate(timeout=5)[0])
+    except (subprocess.TimeoutExpired, json.JSONDecodeError) as e:
+        holder.kill()
+        got["hold"] = {"error": str(e)}
+    got["closed"] = json.loads(subprocess.run(AGENT + ["refused", url], capture_output=True,
+                                              text=True, timeout=10).stdout)
+    got["closed_at"] = round(time.time() - start, 1)
+    return got
+
+
+def agents_checks(got: dict, log: str, settings: str, clip: Path, expect) -> bool:
+    ok = True
+
+    def check(cond, good, bad):
+        nonlocal ok
+        if cond:
+            print(f"ok: {good}")
+        else:
+            ok = fail(bad)
+
+    rc, _, err = got.get("before", (None, "", ""))
+    told = "not allowed" in err or "Chưa cho AI agent" in err  # --lang vi
+    check(rc == 1 and told, "--cdp-url refuses while access is off, and says why",
+          f"--cdp-url before access was on: {got.get('before')}")
+    rc, url, _ = got.get("on", (None, "", ""))
+    check(rc == 0 and url.startswith("ws://127.0.0.1:") and "/devtools/browser/" in url,
+          "Settings' switch opened a local address", f"--cdp-url once on: {got.get('on')}")
+    d = got.get("drive", {})
+    check(" 404 " in (d.get("wrong_secret") or ""), "a wrong secret path gets 404",
+          f"wrong secret: {d.get('wrong_secret')}")
+    check(" 403 " in (d.get("web_page_origin") or ""), "a web page (Origin header) gets 403",
+          f"Origin header: {d.get('web_page_origin')}")
+    check(d.get("pages") == ["Messenger", "WhatsApp", "X"], "the agent sees the three web services",
+          f"pages: {d.get('pages')} ({d})")
+    check(d.get("title") == "Messenger", "Runtime.evaluate in Messenger", f"title: {d.get('title')}")
+    check("Notify" in d.get("ax_buttons", []), "the accessibility tree (what agent-browser snapshots)",
+          f"buttons: {d.get('ax_buttons')}")
+    check(d.get("field") == "Agent gõ tiếng Việt", "the agent typed into the page (Vietnamese intact)",
+          f"field: {d.get('field')!r}")
+    check(d.get("screenshot") == "agent-messenger.png", "Page.captureScreenshot of the open service",
+          f"screenshot: {d.get('screenshot')}")
+    # Chathub draws no hidden service, except one an agent drives: else this would time out.
+    check(d.get("hidden_screenshot") == "ok", f"a screenshot of a service out of sight "
+          f"({d.get('hidden_screenshot_s')} s)", f"hidden service: {d.get('hidden_screenshot')}")
+    refused = d.get("refused", {})
+    # Chathub's own refusal, not some other error from the browser.
+    check(refused and all(m.startswith(f"Chathub: {k} ") for k, m in refused.items()),
+          f"refused {sorted(refused)}", f"not refused: {refused}")
+    check(d.get("same_site_navigate") == "ok", "navigating within the service's own site",
+          f"same-site navigate: {d.get('same_site_navigate')}")
+    check(d.get("targets_after") == 3, "no tab opened or closed", f"pages after: {d.get('targets_after')}")
+    expect("[web] messenger: field Agent gõ tiếng Việt", "Chathub saw the agent's typing")
+    expect("[desktop] notify messenger: Lan", "the agent's click reached Chathub's notifications")
+    expect("[chathub] AI agents: 127.0.0.1:", "access opened")
+    expect("[chathub] AI agents: off", "access closed")
+    hold = got.get("hold", {})
+    check(isinstance(hold.get("closed_after"), (int, float)), "turning access off closed a connected agent",
+          f"held connection: {got.get('held')} -> {hold}")
+    check(got.get("closed", {}).get("refused") is True, "and nothing listens on the address any more",
+          f"after off: {got.get('closed')}")
+    rc, _, err = got.get("after", (None, "", ""))
+    check(rc == 1, "--cdp-url refuses again", f"--cdp-url after off: {got.get('after')}")
+    check("agentAccess=false" in settings, "settings saved agentAccess=false",
+          f"settings lack agentAccess=false:\n{settings}")
+    copies = (clip / "copies").read_text().splitlines() if (clip / "copies").exists() else []
+    texts = [bytes.fromhex(c.split(" ", 1)[1]).decode() for c in copies if c.startswith("text/plain")]
+    check(len(texts) == 1 and "chathub --cdp-url" in texts[0], "example commands copied",
+          f"copies: {texts}")
+    return ok
+
+
 def run(name: str, lang: str, keep: bool) -> bool:
     script = HERE / f"{name}.json"
     tmp = Path(tempfile.mkdtemp(prefix=f"chathub-ui-{name}-"))
@@ -521,7 +630,7 @@ def run(name: str, lang: str, keep: bool) -> bool:
         (tmp / "settings.ini").write_text("[whatsapp]\nhibernate=true\n[x]\nhibernate=true\n")
         env["CHATHUB_HIBERNATE_MS"] = "3000"
         env["CHATHUB_HIBERNATE_CHECK_MS"] = "500"
-    if name == "input":
+    if name in ("input", "agents"):
         env["CHATHUB_DEBUG"] = "1"  # the page's log lines ("[web] messenger: field ...")
     desktop = []
     if name == "inbox":
@@ -650,6 +759,9 @@ def run(name: str, lang: str, keep: bool) -> bool:
             r = subprocess.run([str(BIN), cmd, "zalo"], env=env, capture_output=True, timeout=30)
             commands.append((cmd, r.returncode, r.stdout.decode().strip(), r.stderr.decode().strip()))
             print(f"[ui] chathub-rune {cmd} zalo -> {r.returncode} {r.stdout.decode().strip()!r}")
+    agent = {}
+    if name == "agents":
+        agent = agents_timeline(start, env, out)
     if name == "appearance":
         # The desktop turns light while Chathub follows it, then flips twice while Chathub is
         # set to dark: the apps must not hear those.
@@ -998,6 +1110,9 @@ def run(name: str, lang: str, keep: bool) -> bool:
                "Zalo's history, answering after Slack was picked, was not shown under Slack")
         expect("[inbox] reply not sent: error: not_in_channel",
                "a reply Slack refused is reported, with slack-cli's reason")
+
+    if name == "agents":
+        ok = agents_checks(agent, log, settings, clip, expect) and ok
 
     if name == "perf":
         sampler.thread.join(timeout=5)

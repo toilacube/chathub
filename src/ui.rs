@@ -971,10 +971,66 @@ fn settings(s: &Hub, p: &Palette) -> El {
         .children(zalo_error)
         .child(section_title(p, tr("Slack CLI")))
         .child(slack)
-        .children(slack_error);
+        .children(slack_error)
+        .child(section_title(p, tr("AI agents")))
+        .child(agents_card(s, p));
     // Narrower than the window, so a half-screen window still shows its sides.
     let w = 760f32.min(s.size.0 as f32 - 32.0);
     overlay_frame(p, "settings", tr("Settings"), w, body)
+}
+
+/// The AI agents card: whether agents may use the web chats, where they connect, and example
+/// commands for agent-browser.
+fn agents_card(s: &Hub, p: &Palette) -> El {
+    let on = s.model.agent_access();
+    let address = match s.agents.port() {
+        Some(port) => text(format!("127.0.0.1:{port}")).color(p.text),
+        None if !s.agents_error.is_empty() => text(s.agents_error.clone()).color(p.badge),
+        None => text(tr("Off")).color(p.text_dim),
+    };
+    let copy_label = if s.agents_copied > 0 {
+        tr("Copied")
+    } else {
+        tr("Copy example commands")
+    };
+    card(
+        p,
+        "set-agents",
+        vec![
+            col().w_full().px(16.0).py(12.0).child(
+                text(tr("Let AI agents such as Claude Code with agent-browser read and use Messenger, WhatsApp and X here, signed in as you. They connect to a private address that only your own programs get, from chathub --cdp-url. They cannot close or resize a service, open new tabs, sign you out or take a service to another site."))
+                    .font(CAPTION)
+                    .color(p.text_dim)
+                    .wrap(),
+            ),
+            setting_row(
+                p,
+                "set-agents-on",
+                tr("Allow AI agents"),
+                tr("Off: no program can drive the web chats"),
+                on,
+                |s: &mut Hub, v| s.set_agent_access(v),
+            ),
+            row()
+                .key("agents-address")
+                .w_full()
+                .px(16.0)
+                .py(8.0)
+                .gap(16.0)
+                .center_y()
+                .justify_between()
+                .child(text(tr("Address")).font(ROW_TITLE).color(p.text))
+                .child(address.font(CAPTION).key("agents-address-value")),
+            row().w_full().px(16.0).py(12.0).child(button(
+                p,
+                "agents-examples",
+                copy_label,
+                false,
+                true,
+                |s: &mut Hub| s.copy_agent_examples(),
+            )),
+        ],
+    )
 }
 
 lucide!(

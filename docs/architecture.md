@@ -16,9 +16,10 @@ chathub (one process)
 │     ├── web::Browser ── one Chromium, driven over CDP on a pipe (src/web.rs)
 │     ├── clipboard ───── wl-paste / wl-copy on the desktop's display (src/clipboard.rs)
 │     └── text-input ──── v3 and v1 for the apps' text fields (src/textinput.rs)
-├── control thread ────── `chathub --start|--stop|--state` socket (src/control.rs)
+├── control thread ────── `chathub --start|--stop|--state|--cdp-url` socket (src/control.rs)
 ├── appearance thread ─── watches the desktop's color scheme on the session bus (src/appearance.rs)
-└── bus proxy ─────────── the apps' session bus, with Chathub's light or dark (src/busproxy.rs)
+├── bus proxy ─────────── the apps' session bus, with Chathub's light or dark (src/busproxy.rs)
+└── agents threads ────── AI agents' WebSocket, carried over Chromium's pipe, while allowed (src/agents.rs)
 
 clients of the compositor (socket chathub-rune-$USER)
 ├── Telegram Desktop, Slack, Zalo (Electron 22)
@@ -52,6 +53,7 @@ clients of the compositor (socket chathub-rune-$USER)
 | `src/ini.rs` | The settings file |
 | `src/clitools.rs` | Settings → Zalo CLI and Slack CLI: finds and installs zalo-cli / slack-cli, their Claude Code skills and MCP servers; asks slack-cli who it is signed in as |
 | `src/inbox/` | The inbox: the `Adapter` trait, one adapter per way of watching (`dbus.rs`, `zalo.rs`, `slack.rs`, the pages' notifications), history and reply through `Actions`, the feed file and `chathub --inbox` (`cli.rs`). See [inbox.md](inbox.md) |
+| `src/agents.rs` | Settings → AI agents: a local WebSocket for DevTools clients, each agent's session carried over Chromium's pipe, what is refused ([agents.md](agents.md)) |
 | `inject/` | Scripts added to every web page: `badge.js` (unread counts), `notify-shim.js` (notifications) |
 
 ## The compositor
@@ -110,6 +112,12 @@ resumed. Console messages carry badge counts and notifications back; popups,
 links that leave the service and downloads come from CDP events. A service
 that sleeps or is turned off has its window closed; the browser stays up while
 any service needs it.
+
+When AI agents are allowed, `src/agents.rs` carries their DevTools sessions
+over the same pipe, each in a browser session of its own, and the compositor
+keeps sending frame callbacks to a hidden service an agent has a session in
+(Chromium delivers mouse moves and takes screenshots only when it draws).
+See [agents.md](agents.md).
 
 ### Snaps (Ubuntu)
 
@@ -197,8 +205,9 @@ becomes the compositor's selection, so the other apps can still paste it.
 ## Control socket
 
 `$XDG_RUNTIME_DIR/chathub-rune-$USER.control`, mode 0600, peer uid checked.
-One line per connection: `start|stop|state telegram|slack|zalo`, answered
-`ok[ text]` or `error text`. `chathub --start zalo` is the client.
+One line per connection: `start|stop|state telegram|slack|zalo` or `cdp-url`,
+answered `ok[ text]` or `error text`. `chathub --start zalo` and
+`chathub --cdp-url` are the client.
 
 The inbox's feed and state sit beside it: `<socket>.inbox.jsonl` and
 `<socket>.inbox.json` ([inbox.md](inbox.md)).

@@ -33,6 +33,12 @@ from the legacy Qt app's.
 | `CHATHUB_SLACK_CLI_BIN` | `slack-cli` on `PATH` or in `~/.local/bin` | the slack-cli the inbox runs (a stand-in in tests). Not `CHATHUB_SLACK_CLI`, which is the folder Settings → Slack CLI installs from |
 | `CHATHUB_TELEGRAM_CLI_BIN` | `telegram-cli` on `PATH` or in `~/.local/bin` | the telegram-cli the inbox runs (a stand-in in tests) |
 
+## AI agents
+
+`agentAccess=true` in `settings.ini` (Settings → AI agents) opens the agents'
+address when Chathub starts; `chathub --cdp-url` prints it. Off by default.
+See [agents.md](agents.md).
+
 ## Where the desktop apps are found
 
 | App | Looked for, in order |

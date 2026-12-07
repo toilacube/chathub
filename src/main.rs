@@ -6,6 +6,7 @@
 //! (`comp`) owns the clients and the processes and sends back `Scene`s. Browser events, tray
 //! clicks, notification clicks and the hibernation timer reach the UI through `AppHandle::update`.
 
+mod agents;
 mod appearance;
 mod apps;
 mod busproxy;
@@ -102,6 +103,12 @@ pub struct Hub {
     /// zalo-cli and slack-cli, their skills and MCP servers, for the settings.
     pub zalo: clitools::CliTools,
     pub slack: clitools::CliTools,
+    /// AI agents' way into the web services (Settings → AI agents).
+    pub agents: agents::Bridge,
+    /// Why the agents' address could not open, for the settings.
+    pub agents_error: String,
+    /// The agents' example commands were just copied: the click's number, or 0.
+    pub agents_copied: u64,
     /// The desktop's light or dark (`appearance::DARK`, `LIGHT`, ...), and its watcher until
     /// `setup` starts it.
     desktop_scheme: u32,
@@ -411,29 +418,7 @@ impl Hub {
 
     /// Puts the tool's example commands on the desktop's clipboard.
     pub fn copy_examples(&mut self, kind: clitools::Kind) {
-        let copy = std::env::var("CHATHUB_WL_COPY")
-            .ok()
-            .filter(|c| !c.trim().is_empty())
-            .unwrap_or_else(|| "wl-copy".into());
-        let argv = apps::split_command(&copy);
-        let mut cmd = std::process::Command::new(&argv[0]);
-        cmd.args(&argv[1..])
-            .args(["--type", "text/plain;charset=utf-8"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("[chathub] {}: {e}", argv[0]);
-                return;
-            }
-        };
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = std::io::Write::write_all(&mut stdin, kind.examples().as_bytes());
-        }
-        // wl-copy forks to serve the copy; this is its parent, gone at once.
-        clipboard::reap_within(child, Duration::from_secs(5));
+        copy_to_clipboard(kind.examples());
         // "Copied" for 2 s after the latest click.
         let tools = self.tools_mut(kind);
         tools.copied += 1;
@@ -450,6 +435,42 @@ impl Hub {
                     }
                 });
             });
+    }
+
+    /// Puts agent-browser's example commands for Chathub on the desktop's clipboard.
+    pub fn copy_agent_examples(&mut self) {
+        copy_to_clipboard(agents::EXAMPLES);
+        // "Copied" for 2 s after the latest click.
+        self.agents_copied += 1;
+        let shown = self.agents_copied;
+        let handle = self.handle.clone();
+        let _ = std::thread::Builder::new()
+            .name("agents-examples".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                handle.update(move |s: &mut Hub, _| {
+                    if s.agents_copied == shown {
+                        s.agents_copied = 0;
+                    }
+                });
+            });
+    }
+
+    /// Settings → AI agents: opens or closes their address.
+    pub fn set_agent_access(&mut self, on: bool) {
+        self.model.set_agent_access(on);
+        self.agents_error.clear();
+        match self.agents.set_enabled(on) {
+            Ok(()) if on => eprintln!(
+                "[chathub] AI agents: 127.0.0.1:{}",
+                self.agents.port().unwrap_or(0)
+            ),
+            Ok(()) => eprintln!("[chathub] AI agents: off"),
+            Err(e) => {
+                eprintln!("[chathub] AI agents: {e}");
+                self.agents_error = e;
+            }
+        }
     }
 
     pub fn quit(&mut self) {
@@ -899,6 +920,33 @@ impl Hub {
     }
 }
 
+/// Puts `text` on the desktop's clipboard (`CHATHUB_WL_COPY` in tests).
+fn copy_to_clipboard(text: &str) {
+    let copy = std::env::var("CHATHUB_WL_COPY")
+        .ok()
+        .filter(|c| !c.trim().is_empty())
+        .unwrap_or_else(|| "wl-copy".into());
+    let argv = apps::split_command(&copy);
+    let mut cmd = std::process::Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .args(["--type", "text/plain;charset=utf-8"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("[chathub] {}: {e}", argv[0]);
+            return;
+        }
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = std::io::Write::write_all(&mut stdin, text.as_bytes());
+    }
+    // wl-copy forks to serve the copy; this is its parent, gone at once.
+    clipboard::reap_within(child, Duration::from_secs(5));
+}
+
 /// The tray icon: a round accent-coloured mark, with a red dot while anything is unread.
 fn tray_icon(accent: &str, unread: bool) -> TrayIcon {
     const N: u32 = 22;
@@ -1172,7 +1220,19 @@ fn setup(s: &mut Hub, waker: Waker) {
     });
     let served = control::serve(&start.socket, {
         let handle = handle.clone();
+        let agents = s.agents.clone();
         move |line| {
+            if line == control::CDP_URL {
+                return match agents.url() {
+                    Some(url) => format!("ok {url}"),
+                    None => format!(
+                        "error {}",
+                        i18n::tr(
+                            "AI agents are not allowed in: turn them on in Chathub's settings."
+                        )
+                    ),
+                };
+            }
             let (verb, app) = match control::parse(&line) {
                 Ok((v, a)) => (v.to_string(), a.to_string()),
                 Err(e) => return e,
@@ -1246,6 +1306,9 @@ fn setup(s: &mut Hub, waker: Waker) {
         .spawn(move || comp::run(wiring))
         .expect("compositor thread");
     s.compositor_running = true;
+    if s.model.agent_access() {
+        s.set_agent_access(true);
+    }
     s.apply_appearance();
     if let Some(desktop) = s.desktop.take() {
         let (handle, bus) = (handle.clone(), s.bus.clone());
@@ -1387,7 +1450,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args
         .first()
-        .is_some_and(|a| matches!(a.as_str(), "--start" | "--stop" | "--state"))
+        .is_some_and(|a| matches!(a.as_str(), "--start" | "--stop" | "--state" | "--cdp-url"))
     {
         let socket = apps::socket_name(&apps::system_env());
         std::process::exit(control::send(&socket, &args));
@@ -1450,8 +1513,10 @@ fn main() {
         .as_ref()
         .filter(|_| web::snap_name(&program).is_none())
         .map(|b| b.address());
+    let agents = agents::Bridge::default();
     let web = web::Config {
         bus: web_bus,
+        agents: agents.clone(),
         program,
         user_data_dir: web_dir.to_string_lossy().into_owned(),
         downloads: downloads.to_string_lossy().into_owned(),
@@ -1534,6 +1599,9 @@ fn main() {
         icons: HashMap::new(),
         zalo,
         slack,
+        agents,
+        agents_error: String::new(),
+        agents_copied: 0,
         desktop_scheme,
         desktop,
         bus,

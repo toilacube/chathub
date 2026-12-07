@@ -47,6 +47,8 @@ How the pieces fit: [docs/architecture.md](docs/architecture.md).
   server, signed in through the Slack app in Chathub.
 - [telegram-cli](#telegram-cli): Telegram from the terminal through TDLib, a
   Telegram session of its own.
+- [AI agents](#ai-agents): Claude Code and other agents can use Messenger,
+  WhatsApp and X in Chathub through agent-browser, when you allow it.
 
 ## zalo-cli
 
@@ -70,6 +72,23 @@ zalo-cli read <chat> --since 7d  # a name, any unique part, accents optional
 zalo-cli send <chat> "text"      # sends as you
 zalo-cli watch                   # new messages as they come
 ```
+
+## AI agents
+
+With **Settings → AI agents → Allow AI agents** on (it is off by default),
+[agent-browser](https://github.com/vercel-labs/agent-browser) and other
+DevTools clients can read and use Messenger, WhatsApp and X in Chathub, signed
+in as you, on a private local address only your own programs get:
+
+```sh
+ab() { agent-browser --cdp "$(chathub --cdp-url)" "$@"; }
+ab tab                    # Messenger, WhatsApp, X: one tab each
+ab tab t2 && ab snapshot -i
+```
+
+Agents cannot close or resize a service, open tabs, sign you out or take a
+service to another site. Details, the safety model and a Claude Code skill:
+[docs/agents.md](docs/agents.md).
 
 ## slack-cli
 
@@ -131,6 +150,7 @@ telegram-cli read me -n 10       # Saved Messages
 | Settings → Zalo CLI (headless `zalo` scenario, stand-in zalo-linux and `claude`) | ✅ | not tested |
 | Settings → Slack CLI (headless `slack` scenario, stand-in slack-cli and `claude`) | ✅ | not tested |
 | Light/dark different from the desktop (headless `appearance` scenario; real Telegram and X switching live, headless) | ✅ | not tested |
+| AI agents (headless `agents` scenario; agent-browser 0.45 on the test pages) | ✅ | not tested |
 | Telegram, Slack, Zalo inside the window | ✅ daily use | ✅ Telegram and Slack snaps, first screen |
 | Web services, badges, notifications, links, downloads | ✅ daily use | ✅ headless |
 | Vietnamese input (fcitx5) | ✅ daily use | ✅ headless (simulated input method) |
