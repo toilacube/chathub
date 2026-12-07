@@ -1,7 +1,7 @@
 # Builds the Chathub in this checkout (bin/install runs it). Rust comes from rust-toolchain.toml
 # through rustup.
 pkgname=chathub
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Telegram, Slack and Zalo desktop apps with Messenger, WhatsApp and X in one window'
 arch=('x86_64' 'aarch64')
