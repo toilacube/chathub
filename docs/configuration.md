@@ -23,6 +23,7 @@ from the legacy Qt app's.
 | `CHATHUB_RENDER_NODE` | `/dev/dri/renderD128` | GPU offered to the apps for dmabuf |
 | `CHATHUB_CLIPBOARD=off` | on | no clipboard bridge with the desktop |
 | `CHATHUB_WL_PASTE` / `CHATHUB_WL_COPY` | `wl-paste` / `wl-copy` | clipboard commands |
+| `CHATHUB_SLACK_CLI` | `/usr/lib/chathub/slack-cli` beside `/usr/bin/chathub` (the packages), else `slack-cli/` in a checkout | folder with the `slack-cli` program (or its `target/release/slack-cli`) and `skills/slack`, which Settings → Slack CLI installs |
 | `CHATHUB_HIBERNATE_MS` / `CHATHUB_HIBERNATE_CHECK_MS` | 15 min / 30 s | sleep timeout and how often it is checked |
 | `CHATHUB_DESKTOP=log` | off | log notifications and links instead of showing them; no tray |
 | `CHATHUB_DEBUG=1` | off | log commits, input, page logs and CDP traffic |

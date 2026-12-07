@@ -45,6 +45,48 @@ jobs:
           DBUS_SESSION_BUS_ADDRESS: "disabled:"
         run: cargo test --locked
 
+  deb:
+    name: .deb package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libfontconfig1-dev
+
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            slack-cli/target
+          key: deb-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'slack-cli/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: deb-${{ runner.os }}-
+
+      - name: Build
+        run: bin/deb
+
+      # Chathub, and the slack-cli and skill its Settings install from.
+      - name: Contents
+        run: |
+          deb="$(ls target/deb/chathub_*.deb)"
+          dpkg-deb --contents "$deb" | tee contents.txt
+          for f in usr/bin/chathub usr/lib/chathub/slack-cli/slack-cli \
+                   usr/lib/chathub/slack-cli/skills/slack/SKILL.md; do
+            grep -q "\./$f\$" contents.txt || { echo "missing $f" >&2; exit 1; }
+          done
+          dpkg-deb --field "$deb" Depends
+          rm -rf unpacked && dpkg-deb --extract "$deb" unpacked
+          unpacked/usr/lib/chathub/slack-cli/slack-cli --version
+
   slack-cli:
     name: slack-cli build and tests
     runs-on: ubuntu-24.04

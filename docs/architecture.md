@@ -50,7 +50,7 @@ clients of the compositor (socket chathub-rune-$USER)
 | `src/i18n.rs` | The Vietnamese catalog (`i18n/vi.json`) |
 | `src/status.rs` | Status lines for the services (starting, crashed, missing) |
 | `src/ini.rs` | The settings file |
-| `src/zalotools.rs` | Settings → Zalo CLI: finds and installs zalo-cli, its Claude Code skills and MCP server |
+| `src/clitools.rs` | Settings → Zalo CLI and Slack CLI: finds and installs zalo-cli / slack-cli, their Claude Code skills and MCP servers; asks slack-cli who it is signed in as |
 | `inject/` | Scripts added to every web page: `badge.js` (unread counts), `notify-shim.js` (notifications) |
 
 ## The compositor

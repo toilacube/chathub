@@ -18,6 +18,12 @@
   mentions, followed threads, status, presence, notification pause, people,
   profiles, channel management, a terminal UI and an MCP server.
 
+- Settings → Slack CLI, beside Zalo CLI: the packages (pacman and .deb) bring
+  slack-cli and its `slack` skill, and the card installs them (a link in
+  `~/.local/bin`, the skill in every Claude Code config dir), adds
+  `slack-cli mcp` to Claude Code, copies example commands, and shows who
+  slack-cli is signed in as.
+
 ## 0.2.0 (2026-12-06)
 
 Chathub is now a Rust app: the UI in [Rune](https://github.com/anomalyco/rune),

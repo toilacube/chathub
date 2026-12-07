@@ -10,6 +10,7 @@ mod appearance;
 mod apps;
 mod busproxy;
 mod clipboard;
+mod clitools;
 mod comp;
 mod control;
 mod dbus;
@@ -28,7 +29,6 @@ mod textinput;
 mod theme;
 mod ui;
 mod web;
-mod zalotools;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -97,8 +97,9 @@ pub struct Hub {
     images: Option<rune::ImageCache>,
     /// Each service's icon for the sidebar: the installed app's, or the page's.
     pub icons: HashMap<String, rune::Image>,
-    /// zalo-cli, its skills and its MCP server, for the settings.
-    pub zalo: zalotools::ZaloTools,
+    /// zalo-cli and slack-cli, their skills and MCP servers, for the settings.
+    pub zalo: clitools::CliTools,
+    pub slack: clitools::CliTools,
     /// The desktop's light or dark (`appearance::DARK`, `LIGHT`, ...), and its watcher until
     /// `setup` starts it.
     desktop_scheme: u32,
@@ -295,27 +296,58 @@ impl Hub {
         if self.overlay == Overlay::Settings {
             self.overlay = Overlay::None;
         } else {
-            // zalo-cli may have been installed or removed since.
+            // zalo-cli or slack-cli may have been installed or removed since.
             self.zalo.refresh();
+            self.slack.refresh();
+            self.check_slack_account();
             self.overlay = Overlay::Settings;
         }
     }
 
-    pub fn add_zalo_mcp(&mut self) {
-        let Some(job) = self.zalo.start_mcp() else {
+    pub fn tools_mut(&mut self, kind: clitools::Kind) -> &mut clitools::CliTools {
+        match kind {
+            clitools::Kind::Zalo => &mut self.zalo,
+            clitools::Kind::Slack => &mut self.slack,
+        }
+    }
+
+    /// Puts the tool in ~/.local/bin and links its skills.
+    pub fn install_tools(&mut self, kind: clitools::Kind) {
+        self.tools_mut(kind).install();
+        if kind == clitools::Kind::Slack {
+            self.check_slack_account();
+        }
+    }
+
+    /// Who slack-cli is signed in as, for its card, asked off the UI thread.
+    fn check_slack_account(&mut self) {
+        let Some(job) = self.slack.start_status() else {
             return;
         };
         let handle = self.handle.clone();
         let _ = std::thread::Builder::new()
-            .name("zalo-mcp".into())
+            .name("slack-status".into())
             .spawn(move || {
-                let errors = job.run();
-                handle.update(move |s: &mut Hub, _| s.zalo.mcp_done(errors));
+                let account = job.run();
+                handle.update(move |s: &mut Hub, _| s.slack.status_done(account));
             });
     }
 
-    /// Puts zalo-cli's example commands on the desktop's clipboard.
-    pub fn copy_zalo_examples(&mut self) {
+    pub fn add_mcp(&mut self, kind: clitools::Kind) {
+        let Some(job) = self.tools_mut(kind).start_mcp() else {
+            return;
+        };
+        let handle = self.handle.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("{}-mcp", kind.id()))
+            .spawn(move || {
+                let errors = job.run();
+                handle.update(move |s: &mut Hub, _| s.tools_mut(kind).mcp_done(errors));
+            });
+    }
+
+    /// Puts the tool's example commands on the desktop's clipboard.
+    pub fn copy_examples(&mut self, kind: clitools::Kind) {
         let copy = std::env::var("CHATHUB_WL_COPY")
             .ok()
             .filter(|c| !c.trim().is_empty())
@@ -335,21 +367,23 @@ impl Hub {
             }
         };
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = std::io::Write::write_all(&mut stdin, zalotools::EXAMPLES.as_bytes());
+            let _ = std::io::Write::write_all(&mut stdin, kind.examples().as_bytes());
         }
         // wl-copy forks to serve the copy; this is its parent, gone at once.
         clipboard::reap_within(child, Duration::from_secs(5));
         // "Copied" for 2 s after the latest click.
-        self.zalo.copied += 1;
-        let shown = self.zalo.copied;
+        let tools = self.tools_mut(kind);
+        tools.copied += 1;
+        let shown = tools.copied;
         let handle = self.handle.clone();
         let _ = std::thread::Builder::new()
-            .name("zalo-examples".into())
+            .name(format!("{}-examples", kind.id()))
             .spawn(move || {
                 std::thread::sleep(Duration::from_secs(2));
                 handle.update(move |s: &mut Hub, _| {
-                    if s.zalo.copied == shown {
-                        s.zalo.copied = 0;
+                    let tools = s.tools_mut(kind);
+                    if tools.copied == shown {
+                        tools.copied = 0;
                     }
                 });
             });
@@ -1141,7 +1175,8 @@ fn main() {
         app = app.windowless();
     }
     let handle = app.handle();
-    let zalo = zalotools::ZaloTools::new(env.clone());
+    let zalo = clitools::CliTools::new(clitools::Kind::Zalo, env.clone());
+    let slack = clitools::CliTools::new(clitools::Kind::Slack, env.clone());
     let mut apps = apps::apps(&env);
     if let Some(bus) = &bus {
         for app in apps.iter_mut().filter(|a| !a.snap) {
@@ -1180,6 +1215,7 @@ fn main() {
         images: None,
         icons: HashMap::new(),
         zalo,
+        slack,
         desktop_scheme,
         desktop,
         bus,

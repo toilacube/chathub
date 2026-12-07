@@ -9,6 +9,7 @@ use rune::{
 };
 
 use crate::appearance::Choice;
+use crate::clitools::Kind;
 use crate::i18n::{tr, trf};
 use crate::layout::{self, DIVIDER};
 use crate::status::{self, pane_status};
@@ -904,7 +905,8 @@ fn settings(s: &Hub, p: &Palette) -> El {
     .font(CAPTION)
     .color(p.text_dim)
     .wrap();
-    let (zalo, zalo_error) = zalo_cli(s, p);
+    let (zalo, zalo_error) = cli_card(s, p, Kind::Zalo);
+    let (slack, slack_error) = cli_card(s, p, Kind::Slack);
     let body = col()
         .key("settings-body")
         .w_full()
@@ -919,7 +921,10 @@ fn settings(s: &Hub, p: &Palette) -> El {
         .child(note)
         .child(section_title(p, tr("Zalo CLI")))
         .child(zalo)
-        .children(zalo_error);
+        .children(zalo_error)
+        .child(section_title(p, tr("Slack CLI")))
+        .child(slack)
+        .children(slack_error);
     // Narrower than the window, so a half-screen window still shows its sides.
     let w = 760f32.min(s.size.0 as f32 - 32.0);
     overlay_frame(p, "settings", tr("Settings"), w, body)
@@ -962,10 +967,16 @@ fn button(
     }
 }
 
-/// The Zalo CLI card: what zalo-cli is, whether it, its skills and its MCP server are there,
-/// and the buttons that put them there. Then the last install's problems, if any.
-fn zalo_cli(s: &Hub, p: &Palette) -> (El, Option<El>) {
-    let z = &s.zalo;
+/// A CLI tool's card (Zalo CLI, Slack CLI): what the tool is, whether it, its skills and its
+/// MCP server are there (and for slack-cli, who it is signed in as), and the buttons that put
+/// them there. Then the last install's problems, if any.
+fn cli_card(s: &Hub, p: &Palette, kind: Kind) -> (El, Option<El>) {
+    let z = match kind {
+        Kind::Zalo => &s.zalo,
+        Kind::Slack => &s.slack,
+    };
+    let id = kind.id();
+    let cli = kind.cli();
     let status = |key: &str, what: String, done: Option<String>, missing: String| {
         let value = match done {
             Some(v) => row()
@@ -986,10 +997,10 @@ fn zalo_cli(s: &Hub, p: &Palette) -> (El, Option<El>) {
             .child(text(what).font(ROW_TITLE).color(p.text))
             .child(value.key(format!("{key}-value")))
     };
-    let cli_missing = if z.source.is_none() {
-        tr("Zalo for Linux is not installed")
-    } else {
-        tr("Not installed")
+    let cli_missing = match (kind, &z.source) {
+        (Kind::Zalo, None) => tr("Zalo for Linux is not installed"),
+        (Kind::Slack, None) => tr("Did not come with this Chathub"),
+        _ => tr("Not installed"),
     };
     let mcp_label = if z.busy {
         tr("Adding...")
@@ -1012,65 +1023,83 @@ fn zalo_cli(s: &Hub, p: &Palette) -> (El, Option<El>) {
         .children((!installed).then(|| {
             button(
                 p,
-                "zalo-install",
-                tr("Install zalo-cli and skills"),
+                &format!("{id}-install"),
+                trf("Install %1 and skills", &[cli]),
                 true,
                 z.source.is_some() && !z.busy,
-                |s: &mut Hub| s.zalo.install(),
+                move |s: &mut Hub| s.install_tools(kind),
             )
         }))
         .children((!z.mcp_registered || z.busy).then(|| {
             button(
                 p,
-                "zalo-mcp",
+                &format!("{id}-mcp"),
                 mcp_label,
                 installed,
                 z.cli_path.is_some() && !z.busy,
-                |s: &mut Hub| s.add_zalo_mcp(),
+                move |s: &mut Hub| s.add_mcp(kind),
             )
         }))
         .child(button(
             p,
-            "zalo-examples",
+            &format!("{id}-examples"),
             copy_label,
             false,
             true,
-            |s: &mut Hub| s.copy_zalo_examples(),
+            move |s: &mut Hub| s.copy_examples(kind),
         ));
-    let card = card(
-        p,
-        "set-zalo",
-        vec![
-            col().w_full().px(16.0).py(12.0).child(
-                text(tr("Read and send Zalo messages from the terminal or from Claude Code, through the Zalo in Chathub. zalo-cli opens Zalo here when it is not running."))
-                    .font(CAPTION)
-                    .color(p.text_dim)
-                    .wrap(),
-            ),
-            status(
-                "zalo-cli",
-                "zalo-cli".to_string(),
-                z.cli_path.as_ref().map(|c| c.display().to_string()),
-                cli_missing,
-            ),
-            status(
-                "zalo-skills",
-                tr("Claude Code skills"),
-                z.skills_installed.then(|| z.skills.join(", ")),
-                tr("Not installed"),
-            ),
-            status(
-                "zalo-mcp-server",
-                tr("Claude Code MCP server"),
-                z.mcp_registered.then(|| "zalo".to_string()),
-                tr("Not added"),
-            ),
-            buttons,
-        ],
-    );
+    let about = match kind {
+        Kind::Zalo => tr(
+            "Read and send Zalo messages from the terminal or from Claude Code, through the Zalo in Chathub. zalo-cli opens Zalo here when it is not running.",
+        ),
+        Kind::Slack => tr(
+            "Read, search and send Slack messages from the terminal or from Claude Code, as you, in every workspace the Slack in Chathub is signed in to. slack-cli uses the Slack app's session: no Slack app to install, no tokens to make.",
+        ),
+    };
+    let mut rows = vec![
+        col()
+            .w_full()
+            .px(16.0)
+            .py(12.0)
+            .child(text(about).font(CAPTION).color(p.text_dim).wrap()),
+        status(
+            &format!("{id}-cli"),
+            cli.to_string(),
+            z.cli_path.as_ref().map(|c| c.display().to_string()),
+            cli_missing,
+        ),
+        status(
+            &format!("{id}-skills"),
+            tr("Claude Code skills"),
+            z.skills_installed.then(|| z.skills.join(", ")),
+            tr("Not installed"),
+        ),
+        status(
+            &format!("{id}-mcp-server"),
+            tr("Claude Code MCP server"),
+            z.mcp_registered.then(|| id.to_string()),
+            tr("Not added"),
+        ),
+    ];
+    // Who slack-cli works as: the Slack app's session, read again on each command.
+    if kind == Kind::Slack && z.cli_path.is_some() {
+        let (done, missing) = match &z.account {
+            Some((true, who)) => (Some(who.clone()), String::new()),
+            Some((false, why)) => (None, why.clone()),
+            None => (None, tr("Checking...")),
+        };
+        rows.push(status(
+            &format!("{id}-account"),
+            tr("Signed in"),
+            done,
+            missing,
+        ));
+    }
+    rows.push(buttons);
+    let card = card(p, &format!("set-{id}"), rows);
     let error = (!z.error.is_empty()).then(|| {
         text(z.error.clone())
-            .key("zalo-error")
+            .key(format!("{id}-error"))
             .font(CAPTION)
             .color(p.badge)
             .wrap()

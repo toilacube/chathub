@@ -18,6 +18,8 @@ Then checks the log, the saved settings, the screenshots, and that no process is
   python3 -I tests/ui/run.py ime-v1    input method into Electron 22 (Zalo's text-input v1)
   python3 -I tests/ui/run.py zalo      Settings' Zalo CLI card installs zalo-cli, the skills and
                                        the MCP server into a home of the test's own
+  python3 -I tests/ui/run.py slack     the same for Settings' Slack CLI card and the slack-cli
+                                       Chathub came with (a stand-in)
   python3 -I tests/ui/run.py appearance  System / Light / Dark: Chathub, the web pages and a
                                        desktop app on a private bus with a fake portal whose
                                        color scheme flips mid-run (needs dbus-daemon, python3-gi)
@@ -87,37 +89,49 @@ def stand_ins(tmp: Path, env: dict):
 
 ZALO_SKILLS = ["zalo", "zalo-history", "zalo-send"]
 
-# claude for the zalo scenario: `claude mcp add --scope user zalo -- CMD` writes the server into
-# the config file of $CLAUDE_CONFIG_DIR (else ~/.claude.json), as Claude Code does.
+# claude for the zalo and slack scenarios: `claude mcp add --scope user NAME -- CMD [ARGS]`
+# writes the server into the config file of $CLAUDE_CONFIG_DIR (else ~/.claude.json), as Claude
+# Code does.
 FAKE_CLAUDE = '''
 import json, os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
-if args[:6] != ["mcp", "add", "--scope", "user", "zalo", "--"] or len(args) != 7:
+if args[:4] != ["mcp", "add", "--scope", "user"] or args[5:6] != ["--"] or len(args) < 7:
     sys.exit(f"unexpected arguments: {args}")
+name, command = args[4], args[6:]
 home = Path(os.environ["HOME"])
 d = os.environ.get("CLAUDE_CONFIG_DIR")
 config = Path(d) / ".claude.json" if d else home / ".claude.json"
 with open(home.parent / "claude-calls", "a") as f:
-    f.write(f"{config} {args[6]}\\n")
+    f.write(f"{config} {name} {' '.join(command)}\\n")
 time.sleep(0.6)  # long enough for the button to say so
 data = json.loads(config.read_text()) if config.exists() else {}
-data.setdefault("mcpServers", {})["zalo"] = {"type": "stdio", "command": args[6], "args": []}
+data.setdefault("mcpServers", {})[name] = {"type": "stdio", "command": command[0], "args": command[1:]}
 config.write_text(json.dumps(data))
+'''
+
+# slack-cli as Chathub's packages bring it, for the slack scenario: who it is signed in as is
+# made up (no real Slack is read), and each run is logged.
+FAKE_SLACK_CLI = '''#!/bin/sh
+echo "$*" >> "$(dirname "$(readlink -f "$0")")/../slack-cli-calls"
+[ "$*" = "status --json" ] || exit 2
+echo '{"problems": [], "sources": [{"dir": "/x", "name": "Slack"}], "workspaces": [
+  {"domain": "acme", "id": "T0", "ok": true, "source": "Slack", "user": "an", "userId": "U0", "workspace": "Acme"}]}'
 '''
 
 
 SYSTEM_BIN = {"/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/local/sbin"}
 
 
-def zalo_home(tmp: Path, env: dict) -> str | None:
-    """A home of the test's own with a Zalo for Linux install (clients and skills) and a second
-    Claude Code config dir in use; a fake claude first on PATH, and the user's own zalo-cli,
-    zalo-mcp and claude out of it. Chathub's Settings install into this home, never into yours.
+def zalo_home(tmp: Path, env: dict, slack: bool = False) -> str | None:
+    """A home of the test's own with a Zalo for Linux install (clients and skills), or for
+    `slack` a slack-cli bundle like the packages' ($CHATHUB_SLACK_CLI), and a second Claude Code
+    config dir in use; a fake claude first on PATH, and the user's own zalo-cli, zalo-mcp,
+    slack-cli and claude out of it. Chathub's Settings install into this home, never into yours.
     Returns why the scenario cannot run, if it cannot."""
     dirs = []
     for d in env.get("PATH", "").split(":"):
-        has = [t for t in ("zalo-cli", "zalo-mcp", "claude") if d and (Path(d) / t).exists()]
+        has = [t for t in ("zalo-cli", "zalo-mcp", "slack-cli", "claude") if d and (Path(d) / t).exists()]
         if not has:
             dirs.append(d)
         elif d in SYSTEM_BIN:
@@ -126,13 +140,22 @@ def zalo_home(tmp: Path, env: dict) -> str | None:
                 return f"{d} has {', '.join(has)}"
             dirs.append(d)
     home = tmp / "home"
-    src = home / ".local/share/zalo-linux/current"
-    (src / "clients").mkdir(parents=True)
-    for tool in ("zalo-cli", "zalo-mcp"):
-        (src / "clients" / f"{tool}.mjs").write_text("")
-    for skill in ZALO_SKILLS:
-        (src / "skills" / skill).mkdir(parents=True)
-        (src / "skills" / skill / "SKILL.md").write_text("---\n")
+    if slack:
+        bundle = tmp / "lib/chathub/slack-cli"
+        (bundle / "skills/slack").mkdir(parents=True)
+        (bundle / "skills/slack/SKILL.md").write_text("---\n")
+        (bundle / "slack-cli").write_text(FAKE_SLACK_CLI)
+        (bundle / "slack-cli").chmod(0o755)
+        env["CHATHUB_SLACK_CLI"] = str(bundle)
+    else:
+        src = home / ".local/share/zalo-linux/current"
+        (src / "clients").mkdir(parents=True)
+        for tool in ("zalo-cli", "zalo-mcp"):
+            (src / "clients" / f"{tool}.mjs").write_text("")
+        for skill in ZALO_SKILLS:
+            (src / "skills" / skill).mkdir(parents=True)
+            (src / "skills" / skill / "SKILL.md").write_text("---\n")
+    home.mkdir(exist_ok=True)
     (home / ".claude-work").mkdir()
     (home / ".claude-work" / ".claude.json").write_text("{}")
     claude = tmp / "bin" / "claude"
@@ -438,8 +461,8 @@ def run(name: str, lang: str, keep: bool) -> bool:
             f"{electron} --user-data-dir={tmp}/electron22 --no-sandbox --ozone-platform=wayland "
             f"--enable-features=UseOzonePlatform --enable-wayland-ime")
         clip.mkdir(exist_ok=True)
-    if name == "zalo":
-        why = zalo_home(tmp, env)
+    if name in ("zalo", "slack"):
+        why = zalo_home(tmp, env, slack=name == "slack")
         if why:
             print(f"SKIP: {why}: the scenario needs a PATH without the real tools")
             shutil.rmtree(tmp, ignore_errors=True)
@@ -667,6 +690,42 @@ def run(name: str, lang: str, keep: bool) -> bool:
         copies = (clip / "copies").read_text().splitlines() if (clip / "copies").exists() else []
         texts = [bytes.fromhex(c.split(" ", 1)[1]).decode() for c in copies if c.startswith("text/plain")]
         if len(texts) != 1 or not texts[0].startswith("zalo-cli status"):
+            ok = fail(f"the example commands did not reach the clipboard: {copies}")
+        else:
+            print("ok: example commands copied to the desktop clipboard")
+    if name == "slack":
+        home = tmp / "home"
+        bundle = tmp / "lib/chathub/slack-cli"
+        cli = home / ".local/bin/slack-cli"
+        if not cli.is_symlink() or Path(os.readlink(cli)) != bundle / "slack-cli":
+            ok = fail(f"{cli} is not a link to the slack-cli Chathub came with")
+        else:
+            print("ok: slack-cli linked into ~/.local/bin")
+        for conf in (".claude", ".claude-work"):
+            link = home / conf / "skills/slack"
+            if not link.is_symlink() or Path(os.readlink(link)) != bundle / "skills/slack":
+                ok = fail(f"the slack skill is not linked into ~/{conf}/skills")
+            else:
+                print(f"ok: the slack skill linked into ~/{conf}/skills")
+        for config in (home / ".claude.json", home / ".claude-work" / ".claude.json"):
+            data = json.loads(config.read_text()) if config.exists() else {}
+            server = data.get("mcpServers", {}).get("slack", {})
+            if server.get("command") != str(cli) or server.get("args") != ["mcp"]:
+                ok = fail(f"no slack MCP server in {config}: {data}")
+            else:
+                print(f"ok: MCP server 'slack-cli mcp' added to {config.relative_to(home)}")
+        calls = (tmp / "claude-calls").read_text().splitlines() if (tmp / "claude-calls").exists() else []
+        if len(calls) != 2:
+            ok = fail(f"claude mcp add ran {len(calls)} times, not once per config: {calls}")
+        runs = (tmp / "lib/chathub/slack-cli-calls").read_text().splitlines() \
+            if (tmp / "lib/chathub/slack-cli-calls").exists() else []
+        if not runs or set(runs) != {"status --json"}:
+            ok = fail(f"the card did not ask slack-cli who is signed in: {runs}")
+        else:
+            print(f"ok: the card asked slack-cli status --json ({len(runs)}x)")
+        copies = (clip / "copies").read_text().splitlines() if (clip / "copies").exists() else []
+        texts = [bytes.fromhex(c.split(" ", 1)[1]).decode() for c in copies if c.startswith("text/plain")]
+        if len(texts) != 1 or not texts[0].startswith("slack-cli status"):
             ok = fail(f"the example commands did not reach the clipboard: {copies}")
         else:
             print("ok: example commands copied to the desktop clipboard")
