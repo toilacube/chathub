@@ -109,6 +109,10 @@ fn answer(method: &str, p: &[(String, String)]) -> Value {
             {"id": "D0AAAA01", "is_im": true, "user": "U2"},
             {"id": "D0AAAAME", "is_im": true, "user": "UME"}]})),
         "conversations.open" => ok(json!({"channel": {"id": "D0AAAAME"}})),
+        "conversations.list" => ok(json!({"channels": [
+            {"id": "C0AAAA09", "name": "release-notes", "is_channel": true}]})),
+        "conversations.join" => ok(json!({"channel":
+            {"id": get("channel"), "name": "release-notes", "is_channel": true}})),
         "conversations.history" => {
             let latest = get("latest").and_then(|v| v.parse::<f64>().ok());
             let oldest = get("oldest").and_then(|v| v.parse::<f64>().ok());
@@ -506,6 +510,16 @@ fn writing_needs_the_whole_name() {
     assert!(err.contains("exactly \"an\""), "{err}");
     assert!(env.calls("chat.postMessage").is_empty());
     assert!(env.calls("conversations.invite").is_empty());
+    let (code, _, err) = env.run(&["channel", "join", "release"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("did you mean #release-notes"), "{err}");
+    assert!(env.calls("conversations.join").is_empty());
+    let (code, _, err) = env.run(&["channel", "join", "#release-notes"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        env.calls("conversations.join")[0].get("channel"),
+        Some("C0AAAA09")
+    );
 
     // the whole name, a handle or the channel's name is enough
     let (code, _, err) = env.run(&["send", "Lan Anh", "hi"]);

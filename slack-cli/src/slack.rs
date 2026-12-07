@@ -100,23 +100,26 @@ pub struct Slack {
 
 impl Slack {
     pub fn new(ws: Workspace) -> Self {
-        // A workspace's own host (https://x.slack.com), or a test server on this computer.
-        let api_base = match ws.url.split_once("://") {
-            Some((scheme, rest)) if !rest.is_empty() => {
-                let host = rest.split('/').next().unwrap_or(rest);
-                let base = format!("{scheme}://{host}");
-                if (scheme == "https" && is_slack_host(host)) || is_loopback(&base) {
-                    base
-                } else {
-                    "https://slack.com".into()
-                }
-            }
-            _ => "https://slack.com".into(),
-        };
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(15))
             .timeout(Duration::from_secs(120))
             .build();
+        // A workspace's own host (https://x.slack.com), or a test server on this computer,
+        // read the way the HTTP client reads it.
+        let api_base = agent
+            .get(&ws.url)
+            .request_url()
+            .ok()
+            .and_then(|u| {
+                let host = match u.port() {
+                    Some(p) => format!("{}:{p}", u.host()),
+                    None => u.host().to_string(),
+                };
+                let base = format!("{}://{host}", u.scheme());
+                ((u.scheme() == "https" && is_slack_host(u.host())) || is_loopback(&base))
+                    .then_some(base)
+            })
+            .unwrap_or_else(|| "https://slack.com".into());
         let cache = cache_dir().join("slack-cli").join(&ws.id);
         Slack {
             ws,
@@ -1018,7 +1021,7 @@ impl Slack {
         msgs.sort_by(|a, b| key(a).total_cmp(&key(b)));
         // a thread's parent may come again on every page
         let mut seen = std::collections::HashSet::new();
-        msgs.retain(|m| seen.insert(m["ts"].as_str().unwrap_or("").to_string()));
+        msgs.retain(|m| m["ts"].as_str().is_none_or(|t| seen.insert(t.to_string())));
         match thread {
             None if msgs.len() > want => {
                 msgs.drain(..msgs.len() - want);
