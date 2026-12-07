@@ -139,11 +139,49 @@ telegram-cli read me -n 10       # Saved Messages
 | Package | ✅ `bin/install` (pacman) | ✅ `.deb` installed with apt |
 | Several monitors with different scales | ✅ | not tested |
 
-What each scenario checks: [docs/testing.md](docs/testing.md). CPU, memory
-and frame times: [docs/performance.md](docs/performance.md) (at rest about
-2.5% of one core and 110 MiB for Chathub on a 2560×1440 monitor, 230 MiB for
-Chromium with three services; an app drawing on the GPU every frame adds about
-2% of one core).
+What each scenario checks: [docs/testing.md](docs/testing.md).
+
+## Performance
+
+Measured on the developer's desktop: Intel Core Ultra 5 250K Plus with its
+integrated GPU (Arrow Lake), 62 GiB of RAM, Arch Linux (Omarchy) on
+Hyprland, a 2560×1440 monitor at 1.25×, Chathub drawing at 60 fps. Three web
+services and stand-ins for the desktop apps (`tests/ui/run.py perf`):
+
+| What is on screen | Chathub CPU | Chathub memory (PSS) |
+| --- | --- | --- |
+| A desktop app or web service, idle | 2.5% of one core | 110 MiB |
+| Split view, idle | 2.3% | 68 MiB |
+| A GPU app (Telegram, Slack, Zalo, a web page) redrawing its whole window every frame | 4.3% | 70 MiB |
+| A terminal (`foot`) printing non-stop, its whole window every frame | 1.2 cores | 149 MiB |
+
+Chromium adds about 230 MiB for three light pages (real sites cost more), and
+each desktop app its own usual cost. At rest a real window draws only when
+something changes, so idle costs less than this. Details, other sizes and
+how to rerun: [docs/performance.md](docs/performance.md).
+
+### In daily use
+
+The same machine with everything signed in and open: Messenger, WhatsApp and
+X on their real sites, Telegram, Slack and Zalo, and the inbox's slack-cli,
+telegram-cli and zalo-cli. Chathub 0.4.0 in its window on a 1920×1080
+monitor, mostly at rest, sampled for 60 s after 1 h 45 min of running:
+
+| Part | Processes | CPU (% of one core) | Memory (PSS) |
+| --- | --- | --- | --- |
+| Web services (one Chromium) | 16 | 8.6% | 1114 MiB |
+| Zalo | 11 | 0.4% | 603 MiB |
+| Telegram | 1 | 0.0% | 559 MiB |
+| Slack | 8 | 0.2% | 496 MiB |
+| Chathub itself | 1 | 3.5% | 203 MiB |
+| Inbox CLIs | 4 | 0.0% | 88 MiB |
+| **Total** | **42** | **12.7%** | **about 3 GiB** |
+
+Nearly all of it is the services themselves, each about what it costs on its
+own. Chathub's share is under a tenth of the memory. Versions after 0.4.0
+stop keeping a CPU copy of the apps' GPU windows, so Chathub's own memory
+drops further (at 2560×1440, about 250 → 110 MiB at rest in the `perf`
+scenario).
 
 ## Install
 
