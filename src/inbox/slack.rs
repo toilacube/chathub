@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::{
     Actions, Adapter, CLI_TIMEOUT, Caps, Chat, Event, Message, Open, Sink, Watcher, find_in_path,
-    parse_iso_ms, run,
+    parse_iso_ms, run, run_send,
 };
 
 pub struct SlackCli {
@@ -119,7 +119,7 @@ impl Actions for SlackActions {
         let (mut cmd, channel) = self.command(chat)?;
         // "-": the text from stdin, so it keeps its lines and nothing in it reads as an option.
         cmd.args(["send", &channel, "-"]);
-        run(cmd, Some(text), CLI_TIMEOUT).map(|_| ())
+        run_send(cmd, text, CLI_TIMEOUT)
     }
 }
 
@@ -134,7 +134,12 @@ pub fn message(v: &Value) -> Option<Message> {
     let workspace = v["workspace"].as_str()?;
     let chat = &v["chat"];
     let channel = chat["id"].as_str()?;
-    one(v, workspace, channel, chat["name"].as_str().unwrap_or(channel))
+    one(
+        v,
+        workspace,
+        channel,
+        chat["name"].as_str().unwrap_or(channel),
+    )
 }
 
 /// What `slack-cli --json read` prints: the workspace, the chat, its messages oldest first.

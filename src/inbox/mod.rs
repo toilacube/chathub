@@ -152,12 +152,39 @@ const GRACE: Duration = Duration::from_secs(2);
 /// line it printed, on stderr or else stdout, as zalo-cli and slack-cli report errors).
 ///
 /// It runs in a process group of its own, so a helper past `timeout` is stopped with whatever it
-/// started (a shell wrapper's child): SIGTERM, then SIGKILL after `GRACE`. The group's id is the
-/// helper's pid, which the kernel gives to no new process while the helper is unreaped or any of
-/// the group lives, so a signal to it cannot reach anyone else. The input is
-/// written and the output read on threads of their own, so neither side can fill a pipe and
-/// stall the other.
-pub fn run(mut cmd: Command, stdin: Option<&str>, timeout: Duration) -> Result<String, String> {
+/// started (a shell wrapper's child): SIGTERM, then SIGKILL after `GRACE`; what it left holding
+/// the pipes after it exited gets SIGKILL after `GRACE`. The group's id is the helper's pid, and
+/// the helper is reaped only after the last signal (its exit is seen with `WNOWAIT`), so the
+/// kernel cannot have given that id to anyone else. The input is written and the output read on
+/// threads of their own, so neither side can fill a pipe and stall the other.
+pub fn run(cmd: Command, stdin: Option<&str>, timeout: Duration) -> Result<String, String> {
+    run_helper(cmd, stdin, timeout).map_err(|e| match e {
+        Failed::Said(e) => e,
+        Failed::TimedOut => format!("no answer in {} s", timeout.as_secs()),
+    })
+}
+
+/// `run` for a send: one stopped for taking too long may have gone before it was, and the user
+/// must look in the chat before sending again.
+pub fn run_send(cmd: Command, text: &str, timeout: Duration) -> Result<(), String> {
+    run_helper(cmd, Some(text), timeout)
+        .map(|_| ())
+        .map_err(|e| match e {
+            Failed::Said(e) => e,
+            Failed::TimedOut => format!(
+                "no answer in {} s; it may or may not have gone, look in the chat before \
+                 sending again",
+                timeout.as_secs()
+            ),
+        })
+}
+
+enum Failed {
+    Said(String),
+    TimedOut,
+}
+
+fn run_helper(mut cmd: Command, stdin: Option<&str>, timeout: Duration) -> Result<String, Failed> {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     cmd.stdin(if stdin.is_some() {
@@ -169,11 +196,24 @@ pub fn run(mut cmd: Command, stdin: Option<&str>, timeout: Duration) -> Result<S
     .stderr(Stdio::piped())
     .process_group(0);
     crate::supervisor::die_with_parent(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut child = cmd.spawn().map_err(|e| Failed::Said(e.to_string()))?;
     let group = child.id() as i32;
     let signal = |sig| {
-        // SAFETY: kill(2) on the group our unreaped child leads.
+        // SAFETY: kill(2) on the group our child leads; it is not reaped before the last call,
+        // so its pid (> 0, the group's id) is still ours.
         unsafe { libc::kill(-group, sig) };
+    };
+    // Whether it exited, leaving it unreaped.
+    let exited = || -> std::io::Result<bool> {
+        // SAFETY: a zeroed siginfo_t is valid; waitid only writes to it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        // SAFETY: waitid(2) on our own child.
+        if unsafe { libc::waitid(libc::P_PID, group as libc::id_t, &mut info, flags) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: waitid filled it in; si_pid is 0 when the child has not exited.
+        Ok(unsafe { info.si_pid() } != 0)
     };
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
         let text = text.to_string();
@@ -196,28 +236,42 @@ pub fn run(mut cmd: Command, stdin: Option<&str>, timeout: Duration) -> Result<S
             });
         rx
     };
-    let stdout = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let stderr = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let stdout = read(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = read(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
 
     let started = std::time::Instant::now();
     let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Ok(s),
-            Ok(None) => {}
-            Err(e) => break Err(e.to_string()),
+    loop {
+        match exited() {
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(_) => {
+                // Cannot tell: stop it rather than wait on it for ever below.
+                signal(libc::SIGKILL);
+                break;
+            }
         }
         let waited = started.elapsed();
         if waited > timeout + GRACE {
             signal(libc::SIGKILL);
-            break child.wait().map_err(|e| e.to_string());
+            break;
         }
         if waited > timeout && !timed_out {
             timed_out = true;
             signal(libc::SIGTERM);
         }
         std::thread::sleep(Duration::from_millis(20));
-    };
+    }
     // What it left behind still holding the pipes is stopped too, after a moment.
     let collect = |rx: std::sync::mpsc::Receiver<String>| {
         rx.recv_timeout(GRACE).or_else(|_| {
@@ -227,12 +281,9 @@ pub fn run(mut cmd: Command, stdin: Option<&str>, timeout: Duration) -> Result<S
     };
     let stdout = collect(stdout).unwrap_or_default();
     let stderr = collect(stderr).unwrap_or_default();
+    let status = child.wait().map_err(|e| Failed::Said(e.to_string()));
     if timed_out {
-        // A send may have gone before it was stopped: the user must look before sending again.
-        return Err(format!(
-            "no answer in {} s; it may or may not have been done",
-            timeout.as_secs()
-        ));
+        return Err(Failed::TimedOut);
     }
     let status = status?;
     if status.success() {
@@ -245,9 +296,11 @@ pub fn run(mut cmd: Command, stdin: Option<&str>, timeout: Duration) -> Result<S
             .find(|l| !l.is_empty())
             .map(str::to_string)
     };
-    Err(last(&stderr)
-        .or_else(|| last(&stdout))
-        .unwrap_or_else(|| format!("exited ({status})")))
+    Err(Failed::Said(
+        last(&stderr)
+            .or_else(|| last(&stdout))
+            .unwrap_or_else(|| format!("exited ({status})")),
+    ))
 }
 
 /// A chat as the inbox lists it: its newest message, and how to tell its messages.
@@ -423,6 +476,16 @@ impl Inbox {
             return;
         }
         self.muted.insert(service.to_string());
+        // The badge counts the newest incoming messages; those of this service leave it.
+        let gone = self
+            .messages
+            .iter()
+            .rev()
+            .filter(|m| !m.outgoing)
+            .take(self.unseen as usize)
+            .filter(|m| m.service == service)
+            .count() as u32;
+        self.unseen -= gone;
         let prefix = format!("{service}\u{1f}");
         self.unread.retain(|k, _| !k.starts_with(&prefix));
         let before = self.messages.len();
@@ -491,13 +554,13 @@ impl Inbox {
         self.unread.remove(key);
     }
 
-    /// What an adapter can do and its work on chats, if it has any.
     /// What the adapter can do, whether or not it has actions (opening a page's chat needs none).
     pub fn caps(&self, adapter: &str) -> Option<Caps> {
         let e = self.entries.iter().find(|e| e.adapter.name() == adapter)?;
         Some(e.adapter.caps())
     }
 
+    /// What an adapter can do and its work on chats, if it has any.
     pub fn actions(&self, adapter: &str) -> Option<(Caps, Arc<dyn Actions>)> {
         let e = self.entries.iter().find(|e| e.adapter.name() == adapter)?;
         Some((e.adapter.caps(), e.adapter.actions()?))
@@ -1169,8 +1232,11 @@ mod tests {
         // The same chat name with no id on another adapter is another conversation.
         assert_ne!(convo_key(&in_chat("g1", "x", 0, false)), convos[1].key);
 
-        // Turned off and on again: what was not read before does not count any more.
+        // Turned off and on again: what was not read before does not count any more, nor on
+        // the inbox button.
+        assert_eq!(inbox.unseen, 3);
         inbox.set_muted("zalo", true);
+        assert_eq!(inbox.unseen, 0);
         inbox.set_muted("zalo", false);
         inbox.accept(Event::Message(in_chat("g2", "5", 50, false)));
         assert_eq!(inbox.conversations()[0].unseen, 1);
@@ -1182,7 +1248,11 @@ mod tests {
         assert!(inbox.actions("nobody").is_none());
         // A page's chat opens from the inbox with no actions: what the reply hint says.
         assert!(inbox.actions("web-notify").is_none());
-        assert!(inbox.caps("web-notify").is_some_and(|c| c.open_chat && !c.reply));
+        assert!(
+            inbox
+                .caps("web-notify")
+                .is_some_and(|c| c.open_chat && !c.reply)
+        );
         assert!(inbox.caps("nobody").is_none());
     }
 
@@ -1253,7 +1323,11 @@ mod tests {
             Ok("xin chào\n-n 5".to_string())
         );
         assert_eq!(
-            run(sh("echo out; echo first >&2; echo 'not signed in' >&2; exit 3"), None, t),
+            run(
+                sh("echo out; echo first >&2; echo 'not signed in' >&2; exit 3"),
+                None,
+                t
+            ),
             Err("not signed in".to_string())
         );
         assert_eq!(
@@ -1262,7 +1336,11 @@ mod tests {
         );
         // A long input while the helper writes a lot first: no pipe fills up for good.
         let big = "x".repeat(300_000);
-        let out = run(sh("head -c 300000 /dev/zero; cat >/dev/null; echo done"), Some(&big), t);
+        let out = run(
+            sh("head -c 300000 /dev/zero; cat >/dev/null; echo done"),
+            Some(&big),
+            t,
+        );
         assert!(out.unwrap().ends_with("done\n"));
 
         let quick = Duration::from_millis(300);
@@ -1271,10 +1349,13 @@ mod tests {
             let got = run(sh(script), None, quick);
             (got, started.elapsed())
         };
-        // One that hangs is stopped, and says a send may have gone.
+        // One that hangs is stopped; a send stopped so says it may have gone.
         let (got, took) = stopped("exec sleep 20");
-        assert!(got.unwrap_err().contains("may or may not"));
+        assert_eq!(got, Err("no answer in 0 s".to_string()));
         assert!(took < Duration::from_secs(2));
+        let sent = run_send(sh("cat >/dev/null; exec sleep 20"), "hi", quick);
+        assert!(sent.unwrap_err().contains("may or may not have gone"));
+        assert_eq!(run_send(sh("cat >/dev/null"), "hi", quick), Ok(()));
         // One that ignores SIGTERM, with a child of its own: killed, both.
         let (got, took) = stopped("trap '' TERM; sleep 20; echo late");
         assert!(got.is_err());

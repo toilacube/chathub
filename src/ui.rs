@@ -1403,8 +1403,10 @@ fn convo_list(s: &Hub, p: &Palette, convos: &[crate::inbox::Conversation], w: f3
 /// to the chat in its app, and a reply field where the adapter can send.
 fn conversation(s: &Hub, p: &Palette, c: &crate::inbox::Conversation, back: bool) -> El {
     let Some(ib) = &s.inbox else { return el() };
+    // Replies and history need the adapter's actions; the hint about opening the chat does not.
     let caps = ib.caps(c.adapter);
-    let can_reply = caps.is_some_and(|k| k.reply) && c.chat.id.is_some();
+    let works = ib.actions(c.adapter).map(|(k, _)| k);
+    let can_reply = works.is_some_and(|k| k.reply) && c.chat.id.is_some();
     let service = service_name(s, &c.service);
     let last = c.last.clone();
     let mut header = row().w_full().gap(10.0).center_y();
@@ -1441,22 +1443,18 @@ fn conversation(s: &Hub, p: &Palette, c: &crate::inbox::Conversation, back: bool
             move |s| s.open_message(&last),
         ));
 
-    // Only this conversation's history, and only its messages in it.
-    let loaded: Vec<crate::inbox::Message> = match &s.convo.history {
-        crate::History::Loaded(k, v) if *k == c.key => v
-            .iter()
-            .filter(|m| crate::inbox::convo_key(m) == c.key)
-            .cloned()
-            .collect(),
-        _ => Vec::new(),
+    // Only this conversation's history (its messages are checked when it comes, in main.rs).
+    let loaded: &[crate::inbox::Message] = match &s.convo.history {
+        crate::History::Loaded(k, v) if *k == c.key => v,
+        _ => &[],
     };
-    let messages = crate::inbox::merge(&loaded, ib.thread(&c.key));
+    let messages = crate::inbox::merge(loaded, ib.thread(&c.key));
     let status = match &s.convo.history {
         crate::History::Loading(k) if *k == c.key => Some(tr("Reading the history…")),
         crate::History::Failed(k, e) if *k == c.key => {
             Some(trf("Could not read the history: %1", &[&clip(e, 120)]))
         }
-        _ if !caps.is_some_and(|k| k.history) => Some(tr(
+        _ if !works.is_some_and(|k| k.history) => Some(tr(
             "Only what the notifications showed. Open the chat in its app for the rest.",
         )),
         _ => None,
@@ -1541,7 +1539,11 @@ fn conversation(s: &Hub, p: &Palette, c: &crate::inbox::Conversation, back: bool
                 .child(button(
                     p,
                     "inbox-send",
-                    if sending { tr("Sending…") } else { tr("Send") },
+                    if sending {
+                        tr("Sending…")
+                    } else {
+                        tr("Send")
+                    },
                     true,
                     !sending && !empty,
                     |s| s.send_reply(),
@@ -1559,7 +1561,10 @@ fn conversation(s: &Hub, p: &Palette, c: &crate::inbox::Conversation, back: bool
     } else {
         // A page's chat opens on its own; a desktop notification only knows the app.
         let why = if caps.is_some_and(|k| k.open_chat) {
-            trf("Reply in %1: Open in %1 takes you to this chat.", &[&service])
+            trf(
+                "Reply in %1: Open in %1 takes you to this chat.",
+                &[&service],
+            )
         } else {
             trf(
                 "Reply in %1: the way it is watched now cannot send from here.",

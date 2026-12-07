@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::{
     Actions, Adapter, CLI_TIMEOUT, Caps, Chat, Event, Message, Open, Sink, Watcher, find_in_path,
-    parse_iso_ms, run,
+    parse_iso_ms, run, run_send,
 };
 
 pub struct ZaloCli {
@@ -117,7 +117,7 @@ impl Actions for ZaloActions {
         let mut cmd = self.command()?;
         // "-": the text from stdin, so it keeps its lines and nothing in it reads as an option.
         cmd.args(["send", chat, "-"]);
-        run(cmd, Some(text), CLI_TIMEOUT).map(|_| ())
+        run_send(cmd, text, CLI_TIMEOUT)
     }
 }
 
