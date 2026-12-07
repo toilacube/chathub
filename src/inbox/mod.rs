@@ -145,39 +145,99 @@ pub fn find_in_path(program: &str) -> Option<PathBuf> {
 /// How long a CLI's read or send may take before it counts as failed.
 pub const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a helper asked to stop (SIGTERM) has before it is killed.
+const GRACE: Duration = Duration::from_secs(2);
+
 /// Runs a helper to the end, with `stdin` written to it: its output, or why it failed (the last
 /// line it printed, on stderr or else stdout, as zalo-cli and slack-cli report errors).
+///
+/// It runs in a process group of its own, so a helper past `timeout` is stopped with whatever it
+/// started (a shell wrapper's child): SIGTERM, then SIGKILL after `GRACE`. The group's id is the
+/// helper's pid, which the kernel gives to no new process while the helper is unreaped or any of
+/// the group lives, so a signal to it cannot reach anyone else. The input is
+/// written and the output read on threads of their own, so neither side can fill a pipe and
+/// stall the other.
 pub fn run(mut cmd: Command, stdin: Option<&str>, timeout: Duration) -> Result<String, String> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
     cmd.stdin(if stdin.is_some() {
         Stdio::piped()
     } else {
         Stdio::null()
     })
     .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    .stderr(Stdio::piped())
+    .process_group(0);
     crate::supervisor::die_with_parent(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    let pid = child.id();
-    let (done, waited) = std::sync::mpsc::channel();
-    let _ = std::thread::Builder::new()
-        .name("inbox-run-timeout".into())
-        .spawn(move || {
-            if waited.recv_timeout(timeout).is_err() {
-                crate::supervisor::terminate(pid);
-            }
-        });
-    // After the timer: a helper that never reads its stdin cannot hold the write forever.
+    let group = child.id() as i32;
+    let signal = |sig| {
+        // SAFETY: kill(2) on the group our unreaped child leads.
+        unsafe { libc::kill(-group, sig) };
+    };
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
-        let _ = pipe.write_all(text.as_bytes());
+        let text = text.to_string();
+        let _ = std::thread::Builder::new()
+            .name("inbox-run-stdin".into())
+            .spawn(move || {
+                let _ = pipe.write_all(text.as_bytes());
+            });
     }
-    let out = child.wait_with_output().map_err(|e| e.to_string());
-    let _ = done.send(());
-    let out = out?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    if out.status.success() {
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("inbox-run-output".into())
+            .spawn(move || {
+                let mut buf = Vec::new();
+                if let Some(mut p) = pipe {
+                    let _ = p.read_to_end(&mut buf);
+                }
+                let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+            });
+        rx
+    };
+    let stdout = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let stderr = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+
+    let started = std::time::Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Ok(s),
+            Ok(None) => {}
+            Err(e) => break Err(e.to_string()),
+        }
+        let waited = started.elapsed();
+        if waited > timeout + GRACE {
+            signal(libc::SIGKILL);
+            break child.wait().map_err(|e| e.to_string());
+        }
+        if waited > timeout && !timed_out {
+            timed_out = true;
+            signal(libc::SIGTERM);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // What it left behind still holding the pipes is stopped too, after a moment.
+    let collect = |rx: std::sync::mpsc::Receiver<String>| {
+        rx.recv_timeout(GRACE).or_else(|_| {
+            signal(libc::SIGKILL);
+            rx.recv_timeout(GRACE)
+        })
+    };
+    let stdout = collect(stdout).unwrap_or_default();
+    let stderr = collect(stderr).unwrap_or_default();
+    if timed_out {
+        // A send may have gone before it was stopped: the user must look before sending again.
+        return Err(format!(
+            "no answer in {} s; it may or may not have been done",
+            timeout.as_secs()
+        ));
+    }
+    let status = status?;
+    if status.success() {
         return Ok(stdout);
     }
-    let stderr = String::from_utf8_lossy(&out.stderr);
     let last = |s: &str| {
         s.lines()
             .rev()
@@ -187,7 +247,7 @@ pub fn run(mut cmd: Command, stdin: Option<&str>, timeout: Duration) -> Result<S
     };
     Err(last(&stderr)
         .or_else(|| last(&stdout))
-        .unwrap_or_else(|| format!("exited ({})", out.status)))
+        .unwrap_or_else(|| format!("exited ({status})")))
 }
 
 /// A chat as the inbox lists it: its newest message, and how to tell its messages.
@@ -363,6 +423,8 @@ impl Inbox {
             return;
         }
         self.muted.insert(service.to_string());
+        let prefix = format!("{service}\u{1f}");
+        self.unread.retain(|k, _| !k.starts_with(&prefix));
         let before = self.messages.len();
         self.messages.retain(|m| m.service != service);
         if self.messages.len() != before {
@@ -1097,6 +1159,12 @@ mod tests {
         // The same chat name with no id on another adapter is another conversation.
         assert_ne!(convo_key(&in_chat("g1", "x", 0, false)), convos[1].key);
 
+        // Turned off and on again: what was not read before does not count any more.
+        inbox.set_muted("zalo", true);
+        inbox.set_muted("zalo", false);
+        inbox.accept(Event::Message(in_chat("g2", "5", 50, false)));
+        assert_eq!(inbox.conversations()[0].unseen, 1);
+
         let (caps, actions) = inbox.actions("talker").unwrap();
         assert!(caps.reply && caps.history);
         assert_eq!(actions.send("g1", "hi"), Ok(()));
@@ -1178,10 +1246,29 @@ mod tests {
             run(sh("echo 'Zalo is not running'; exit 1"), None, t),
             Err("Zalo is not running".to_string())
         );
-        // One that hangs is stopped.
-        let started = std::time::Instant::now();
-        assert!(run(sh("exec sleep 20"), None, Duration::from_millis(300)).is_err());
-        assert!(started.elapsed() < Duration::from_secs(10));
+        // A long input while the helper writes a lot first: no pipe fills up for good.
+        let big = "x".repeat(300_000);
+        let out = run(sh("head -c 300000 /dev/zero; cat >/dev/null; echo done"), Some(&big), t);
+        assert!(out.unwrap().ends_with("done\n"));
+
+        let quick = Duration::from_millis(300);
+        let stopped = |script: &str| {
+            let started = std::time::Instant::now();
+            let got = run(sh(script), None, quick);
+            (got, started.elapsed())
+        };
+        // One that hangs is stopped, and says a send may have gone.
+        let (got, took) = stopped("exec sleep 20");
+        assert!(got.unwrap_err().contains("may or may not"));
+        assert!(took < Duration::from_secs(2));
+        // One that ignores SIGTERM, with a child of its own: killed, both.
+        let (got, took) = stopped("trap '' TERM; sleep 20; echo late");
+        assert!(got.is_err());
+        assert!(took < GRACE + Duration::from_secs(2), "{took:?}");
+        // One that is done but left a child holding its output: not waited for.
+        let (got, took) = stopped("sleep 20 & echo ok");
+        assert_eq!(got, Ok("ok\n".to_string()));
+        assert!(took < GRACE + Duration::from_secs(2), "{took:?}");
     }
 
     #[test]

@@ -900,7 +900,10 @@ def run(name: str, lang: str, keep: bool) -> bool:
             ok = fail(f"the stand-ins did not get exactly the replies typed: {got}")
         else:
             print("ok: the replies reached the stand-ins on stdin, the Zalo one in two lines with "
-                  "Vietnamese from the input method; the failed one was not kept")
+                  "Vietnamese from the input method, written, left for Slack and back; the failed "
+                  "one was not kept")
+        expect("[inbox] history for an earlier pick dropped",
+               "Zalo's history, answering after Slack was picked, was not shown under Slack")
         expect("[inbox] reply not sent: error: not_in_channel",
                "a reply Slack refused is reported, with slack-cli's reason")
 

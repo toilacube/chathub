@@ -9,7 +9,8 @@
                                           Chromium and Chathub would, and one as a Slack outside
                                           Chathub straight to <bus address>
   fake_inbox.py zalo-cli <tmp> watch --json   two messages, as zalo-cli watch --json prints them
-  fake_inbox.py zalo-cli <tmp> read g42 -n N --json   the chat's history, with what was sent
+  fake_inbox.py zalo-cli <tmp> read g42 -n N --json   the chat's history, with what was sent,
+                                          after 2 s
   fake_inbox.py zalo-cli <tmp> send g42 -     takes the text on stdin
   fake_inbox.py slack-cli <tmp> --json watch  one message in dsAI's #dev, a second after Zalo's
   fake_inbox.py slack-cli <tmp> -w dsAI --json read C42 -n N
@@ -81,6 +82,8 @@ if role == "zalo-cli":
         time.sleep(600)
         sys.exit(0)
     if args[:2] == ["read", "g42"] and args[-1] == "--json":
+        # Slow, as over a slow network: the test picks another chat before the answer.
+        time.sleep(2)
         older = [{"id": "6990", "from": "u9", "fromName": "Hà", "time": "2026-12-07T01:00:00.000Z",
                   "type": "text", "text": "Con nhớ mua rau nhé"},
                  {"id": "6991", "from": "me", "time": "2026-12-07T01:02:00.000Z", "type": "photo",

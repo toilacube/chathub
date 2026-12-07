@@ -1441,15 +1441,22 @@ fn conversation(s: &Hub, p: &Palette, c: &crate::inbox::Conversation, back: bool
             move |s| s.open_message(&last),
         ));
 
-    let loaded: &[crate::inbox::Message] = match &s.convo.history {
-        crate::History::Loaded(v) => v,
-        _ => &[],
+    // Only this conversation's history, and only its messages in it.
+    let loaded: Vec<crate::inbox::Message> = match &s.convo.history {
+        crate::History::Loaded(k, v) if *k == c.key => v
+            .iter()
+            .filter(|m| crate::inbox::convo_key(m) == c.key)
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
     };
-    let messages = crate::inbox::merge(loaded, ib.thread(&c.key));
+    let messages = crate::inbox::merge(&loaded, ib.thread(&c.key));
     let status = match &s.convo.history {
-        crate::History::Loading => Some(tr("Reading the history…")),
-        crate::History::Failed(e) => Some(trf("Could not read the history: %1", &[&clip(e, 120)])),
-        crate::History::None if !caps.is_some_and(|k| k.history) => Some(tr(
+        crate::History::Loading(k) if *k == c.key => Some(tr("Reading the history…")),
+        crate::History::Failed(k, e) if *k == c.key => {
+            Some(trf("Could not read the history: %1", &[&clip(e, 120)]))
+        }
+        _ if !caps.is_some_and(|k| k.history) => Some(tr(
             "Only what the notifications showed. Open the chat in its app for the rest.",
         )),
         _ => None,
@@ -1501,17 +1508,21 @@ fn conversation(s: &Hub, p: &Palette, c: &crate::inbox::Conversation, back: bool
     }
 
     let foot = if can_reply {
-        let field = rune::text_input(&s.convo.draft, type_::BODY)
+        let draft = s.convo.drafts.get(&c.key).cloned().unwrap_or_default();
+        let key = c.key.clone();
+        let field = rune::text_input(&draft, type_::BODY)
             .key("inbox-draft")
             .color(p.text)
             .placeholder(
                 tr("Write a reply (Enter sends, Shift+Enter starts a new line)"),
                 p.text_dim,
             )
-            .on_edit(rune::edit_access(|s: &mut Hub| &mut s.convo.draft))
+            .on_edit(rune::edit_access(move |s: &mut Hub| {
+                s.convo.drafts.entry(key.clone()).or_default()
+            }))
             .on_submit(|s: &mut Hub, _| s.send_reply());
-        let sending = s.convo.sending;
-        let empty = s.convo.draft.text.trim().is_empty();
+        let sending = s.convo.sending.contains(&c.key);
+        let empty = draft.text.trim().is_empty();
         let mut foot = col().w_full().gap(6.0).child(
             row()
                 .w_full()
@@ -1536,7 +1547,7 @@ fn conversation(s: &Hub, p: &Palette, c: &crate::inbox::Conversation, back: bool
                     |s| s.send_reply(),
                 )),
         );
-        if let Some(e) = &s.convo.error {
+        if let Some(e) = s.convo.errors.get(&c.key) {
             foot = foot.child(
                 text(trf("Not sent: %1", &[&clip(e, 160)]))
                     .font(CAPTION)
