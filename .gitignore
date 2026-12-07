@@ -1,4 +1,5 @@
 /target/
+/slack-cli/target/
 /tests/ui/shots/
 /pkgbuild/pkg/
 /pkgbuild/src/
