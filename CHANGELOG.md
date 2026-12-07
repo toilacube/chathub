@@ -12,6 +12,12 @@
   skills and its MCP server are there, and buttons that install them and copy
   example commands. 0.2.0 had left it out.
 
+- `slack-cli/`: Slack from the terminal, in Rust (it replaces the Node
+  slack-cli). The old commands, plus replies, edit, delete, reactions, pins,
+  mark read, file download, scheduled messages, drafts, Later, reminders,
+  mentions, followed threads, status, presence, notification pause, people,
+  profiles, channel management, a terminal UI and an MCP server.
+
 ## 0.2.0 (2026-12-06)
 
 Chathub is now a Rust app: the UI in [Rune](https://github.com/anomalyco/rune),

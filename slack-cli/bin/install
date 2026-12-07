@@ -1,0 +1,43 @@
+#!/bin/sh
+# Install slack-cli for this user, no sudo:
+#   ~/.local/bin/slack-cli             the command (a release build)
+#   ~/.local/share/slack-cli/skills    a copy of the Claude Code skill
+#   ~/.claude/skills/slack             a link to that copy
+# Run it again after changing the code here. It replaces the old Node slack-cli.
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+DEST="$DATA/slack-cli"
+
+command -v cargo >/dev/null 2>&1 || { echo "slack-cli needs Rust (rustup, cargo)" >&2; exit 1; }
+command -v secret-tool >/dev/null 2>&1 \
+  || echo "note: secret-tool (libsecret) is missing; the Slack app's cookies cannot be decrypted without it" >&2
+
+(cd "$ROOT" && cargo build --release --locked)
+
+mkdir -p "$HOME/.local/bin"
+install -m 755 "$ROOT/target/release/slack-cli" "$HOME/.local/bin/slack-cli.new"
+mv -f "$HOME/.local/bin/slack-cli.new" "$HOME/.local/bin/slack-cli"
+
+# The old Node install kept its code here too; only the skills are needed now.
+STAGE="$DEST.new"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+cp -a "$ROOT/skills" "$STAGE/"
+rm -rf "$DEST"
+mv "$STAGE" "$DEST"
+
+CLAUDE_SKILLS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
+if [ -d "$(dirname "$CLAUDE_SKILLS")" ]; then
+  mkdir -p "$CLAUDE_SKILLS"
+  for skill in "$ROOT"/skills/*/; do
+    name="$(basename "$skill")"
+    link="$CLAUDE_SKILLS/$name"
+    if [ -L "$link" ] || [ ! -e "$link" ]; then
+      ln -sfn "$DEST/skills/$name" "$link"
+    else
+      echo "kept $link (not installed by slack-cli)" >&2
+    fi
+  done
+fi
+echo "Installed $HOME/.local/bin/slack-cli (run: slack-cli status)"
