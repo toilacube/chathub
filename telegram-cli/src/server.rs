@@ -245,15 +245,25 @@ impl Server {
             return c["id"].as_i64().ok_or_else(|| anyhow!("no chat @{name}"));
         }
         // Every chat of the main list, then a match on the names.
+        // 404: all of them are here. Twice no new chat (their updates can come after the
+        // answer): nothing more is coming either.
+        let mut still = 0;
         for _ in 0..50 {
             let before = self.st.lock().unwrap().chats.len();
             let more = self.call(
                 json!({"@type": "loadChats", "chat_list": {"@type": "chatListMain"},
                                  "limit": 100}),
             );
-            // 404: all of them are here. No new chat: nothing more is coming either.
-            if more.is_err() || self.st.lock().unwrap().chats.len() == before {
+            if more.is_err() {
                 break;
+            }
+            if self.st.lock().unwrap().chats.len() == before {
+                still += 1;
+                if still == 2 {
+                    break;
+                }
+            } else {
+                still = 0;
             }
         }
         let want = chat.to_lowercase();
@@ -298,6 +308,8 @@ impl Server {
         let mut from = 0i64;
         // TDLib answers the first asks from what it has here, often only a message or two.
         // A page with nothing new (empty, or only `from` itself again) counts as empty.
+        // TDLib 1.8.71 starts a page below `from` (tried on a real chat); were a build to start
+        // it at `from`, the dedup and the one extra asked for keep the read whole and finite.
         let mut empty = 0;
         while got.len() < n && empty < 2 {
             // One more than wanted after the first page, for `from` if it comes again.

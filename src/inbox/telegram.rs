@@ -20,8 +20,9 @@ use super::{
     run, run_send,
 };
 
-/// How long a `read` or `send` may take: it is two or three TDLib requests in telegram-cli, each
-/// given up to 20 s there (and a send waits for Telegram to take it).
+/// How long a `read` or `send` may take. Chathub gives telegram-cli a chat's id, so it is a
+/// `getChat` (usually cached), then a few history pages or a send and Telegram taking it, each
+/// given up to 20 s in telegram-cli.
 const TIMEOUT: Duration = Duration::from_secs(75);
 
 pub struct TelegramCli {

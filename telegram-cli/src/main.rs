@@ -97,11 +97,14 @@ fn run(cli: Cli) -> Result<()> {
             match UnixStream::connect(&sock) {
                 Ok(s) => {
                     let _ = ask_on(s, &json!({"cmd": "stop"}));
-                    // It closes TDLib, then removes its socket and exits: until then the next
-                    // command would reach it, stopping.
-                    let deadline = Instant::now() + Duration::from_secs(15);
+                    // It closes TDLib (up to 30 s), then removes its socket and exits: until
+                    // then the next command would reach it, stopping.
+                    let deadline = Instant::now() + Duration::from_secs(35);
                     while sock.exists() && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(100));
+                    }
+                    if sock.exists() {
+                        bail!("telegram-cli's background process is still stopping");
                     }
                     println!("stopped");
                 }
@@ -267,9 +270,10 @@ fn watch(json_out: bool) -> Result<()> {
     let stream = connect()?;
     let mut w = stream.try_clone()?;
     writeln!(w, "{}", json!({"cmd": "watch"}))?;
-    // The process sends a blank line every 30 s: nothing for longer means it hangs, and the
-    // watch ends (with an error) instead of waiting for ever.
-    stream.set_read_timeout(Some(ANSWER))?;
+    // The process sends a blank line every 30 s when it has nothing (a message can take it a
+    // minute: its sender's name and chat are looked up first). Nothing for minutes means it
+    // hangs, and the watch ends with that instead of waiting for ever.
+    stream.set_read_timeout(Some(WATCH_SILENCE))?;
     let mut lines = BufReader::new(stream).lines();
     let first: Value = serde_json::from_str(&lines.next().ok_or_else(|| anyhow!("no answer"))??)?;
     if let Some(e) = first["error"].as_str() {
@@ -280,7 +284,14 @@ fn watch(json_out: bool) -> Result<()> {
     }
     let mut out = std::io::stdout().lock();
     for l in lines {
-        let l = l?;
+        let l = match l {
+            Ok(l) => l,
+            Err(e) if timed_out(&e) => bail!(
+                "telegram-cli's background process said nothing for {} s; it seems to hang",
+                WATCH_SILENCE.as_secs()
+            ),
+            Err(e) => return Err(e.into()),
+        };
         if l.trim().is_empty() {
             continue;
         }
@@ -393,6 +404,15 @@ fn ask(req: &Value) -> Result<Value> {
 /// How long a command waits for the background process's answer. Its own TDLib requests give
 /// up after 20 s each; this ends a command whose process hangs instead.
 const ANSWER: Duration = Duration::from_secs(90);
+/// How long a watch waits for a line before it takes the process for hung.
+const WATCH_SILENCE: Duration = Duration::from_secs(300);
+
+fn timed_out(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
 
 fn ask_on(stream: UnixStream, req: &Value) -> Result<Value> {
     let mut w = stream.try_clone()?;
@@ -400,10 +420,7 @@ fn ask_on(stream: UnixStream, req: &Value) -> Result<Value> {
     stream.set_read_timeout(Some(ANSWER))?;
     let mut line = String::new();
     if let Err(e) = BufReader::new(stream).read_line(&mut line) {
-        if matches!(
-            e.kind(),
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-        ) {
+        if timed_out(&e) {
             bail!(
                 "telegram-cli's background process did not answer in {} s",
                 ANSWER.as_secs()
