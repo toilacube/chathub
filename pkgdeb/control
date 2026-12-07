@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: @ARCH@
 Maintainer: toilacube <toilacube@users.noreply.github.com>
 Installed-Size: @SIZE@
-Depends: libc6 (>= @GLIBC@), libgcc-s1, libxkbcommon0, libwayland-client0, libvulkan1, mesa-vulkan-drivers | vulkan-icd, libfontconfig1, libfreetype6, chromium-browser | chromium, wl-clipboard, libnotify-bin, xdg-utils
+Depends: libc6 (>= @GLIBC@), libgcc-s1, libxkbcommon0, libwayland-client0, libvulkan1, mesa-vulkan-drivers | vulkan-icd, libfontconfig1, libfreetype6, chromium | chromium-browser | google-chrome-stable, wl-clipboard, libnotify-bin, xdg-utils
 Suggests: telegram-desktop, fcitx5, libsecret-tools
 Section: net
 Priority: optional
@@ -11,6 +11,7 @@ Homepage: https://github.com/toilacube/chathub
 Description: Telegram, Slack and Zalo desktop apps with Messenger, WhatsApp and X in one window
  Chathub is a small Wayland compositor inside an app window: the official
  Telegram, Slack and Zalo desktop apps run as its clients, and Messenger,
- WhatsApp and X run in one shared Chromium (Ubuntu's snap works). Unread
- badges, split view, Vietnamese input through fcitx5, and a clipboard shared
- with the desktop. Needs a Wayland session.
+ WhatsApp and X run in one shared Chromium (Ubuntu's snap, a .deb Chromium or
+ Google Chrome). Unread badges, split view, Vietnamese input through fcitx5,
+ and a clipboard shared with the desktop. Made for a Wayland session; it also
+ starts under X11, where the clipboard stays apart from the desktop's.

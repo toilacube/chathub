@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds a .deb of Chathub for Ubuntu and Debian: target/deb/chathub_<version>_<arch>.deb.
-# Build it on the release it is for (Ubuntu 24.04 for 24.04 and later): the binary needs the glibc
-# it was built against or newer. Needs build-essential, pkg-config, libxkbcommon-dev,
+# Build it on the oldest release it is for (CI uses Ubuntu 22.04, for 22.04 and later): the binary
+# needs the glibc it was built against or newer. Needs build-essential, pkg-config, libxkbcommon-dev,
 # libwayland-dev, libfontconfig1-dev and rustup.
 set -eu
 umask 022

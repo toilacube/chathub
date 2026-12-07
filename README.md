@@ -134,11 +134,11 @@ telegram-cli read me -n 10       # Saved Messages
 
 | | |
 | --- | --- |
-| OS | Linux, in a **Wayland** session (no X11). Arch Linux/Omarchy and Ubuntu 24.04 are tested. |
+| OS | Linux, made for a **Wayland** session. Arch Linux/Omarchy and Ubuntu 24.04 are tested. Under X11 it starts (checked on i3, Ubuntu 22.04, web services only), but the clipboard is not shared with the desktop. |
 | Desktop | Any Wayland compositor: built on Hyprland (Omarchy), also run under Weston. GNOME and KDE should work but are not tested yet. |
 | CPU | x86_64. aarch64 is not tested. |
 | GPU | Anything with Vulkan: Intel/AMD with Mesa, or `mesa-vulkan-drivers` (llvmpipe) without a GPU. NVIDIA is not tested. |
-| Browser | Chromium: Arch's package, Debian's, or Ubuntu's snap. |
+| Browser | Chromium: Arch's package, Debian's, Ubuntu's snap, or a `.deb` from the [xtradeb PPA](https://launchpad.net/~xtradeb/+archive/ubuntu/apps) on Ubuntu without snaps. Google Chrome's `.deb` also works. |
 | Apps | Telegram from telegram.org, apt or snap. Slack from slack.com's `.deb` or snap. Zalo from zalo-linux. Where each is looked for: [docs/configuration.md](docs/configuration.md). |
 
 ## Tested
@@ -205,15 +205,26 @@ scenario).
 
 ## Install
 
-**Ubuntu 24.04 and later**: download `chathub_<version>_amd64.deb` from
-[Releases](https://github.com/toilacube/chathub/releases), then
+**Ubuntu 22.04 and later**: download `chathub_<version>_amd64.deb` from
+[Releases](https://github.com/toilacube/chathub/releases) (CI builds it on
+Ubuntu 22.04), then
 
 ```sh
 sudo apt install ./chathub_*_amd64.deb   # pulls in Chromium (snap), wl-clipboard, ...
 ```
 
+Without snaps (snapd removed or held), install a `.deb` Chromium first, or
+have Google Chrome installed:
+
+```sh
+sudo add-apt-repository ppa:xtradeb/apps && sudo apt install chromium
+sudo apt install ./chathub_*_amd64.deb
+```
+
 To build the `.deb` yourself on Ubuntu: install the packages listed in
 [docs/testing.md](docs/testing.md#ubuntu-2404) and rustup, then run `bin/deb`.
+If your git config rewrites GitHub URLs to SSH and cargo cannot fetch the
+`rune` git dependency, run it as `CARGO_NET_GIT_FETCH_WITH_CLI=true bin/deb`.
 
 **Arch Linux and Omarchy**:
 
