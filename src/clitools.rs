@@ -367,8 +367,9 @@ impl CliTools {
         // A slack-cli of the user's own (its bin/install, a checkout) stays, and so do the skill
         // links that work: they go with that slack-cli, not with Chathub's.
         let own_cli = self.kind == Kind::Slack
-            && self.find_tool("slack-cli").map(|c| identity(&c))
-                != self.program.as_deref().map(identity);
+            && self
+                .find_tool("slack-cli")
+                .is_some_and(|c| Some(identity(&c)) != self.program.as_deref().map(identity));
         for dir in self.skill_dirs() {
             let _ = std::fs::create_dir_all(&dir);
             for skill in &self.skills {
