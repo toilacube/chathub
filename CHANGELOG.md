@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0 (2026-12-07)
+
 - Settings → Appearance: System, Light or Dark, and it may differ from the
   desktop. The choice reaches the web pages (`prefers-color-scheme`) and
   Telegram, Slack, Zalo and Chromium (a session bus proxy that gives them
@@ -23,6 +25,9 @@
   `~/.local/bin`, the skill in every Claude Code config dir), adds
   `slack-cli mcp` to Claude Code, copies example commands, and shows who
   slack-cli is signed in as.
+
+- CI builds the `.deb` on Ubuntu 24.04, checks what is in it, and keeps it for
+  the release.
 
 ## 0.2.0 (2026-12-06)
 

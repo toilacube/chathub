@@ -87,6 +87,14 @@ jobs:
           rm -rf unpacked && dpkg-deb --extract "$deb" unpacked
           unpacked/usr/lib/chathub/slack-cli/slack-cli --version
 
+      # The package a release attaches: built on the Ubuntu it is for, by CI.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chathub-deb
+          path: target/deb/chathub_*.deb
+          if-no-files-found: error
+          retention-days: 30
+
   slack-cli:
     name: slack-cli build and tests
     runs-on: ubuntu-24.04
