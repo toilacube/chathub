@@ -248,10 +248,13 @@ impl CliTools {
             Kind::Zalo => "clients/zalo-cli.mjs",
             Kind::Slack => "skills/slack/SKILL.md",
         };
-        candidates
-            .into_iter()
-            .find(|d| d.join(marker).exists())
-            .map(|d| d.canonicalize().unwrap_or(d))
+        let found = candidates.into_iter().find(|d| d.join(marker).exists())?;
+        Some(match self.kind {
+            // Through zalo-linux's `current` link, so the wrappers and skills follow its updates.
+            Kind::Zalo => std::path::absolute(&found).unwrap_or(found),
+            // Without the /usr/bin/.. of the package's path.
+            Kind::Slack => found.canonicalize().unwrap_or(found),
+        })
     }
 
     pub fn refresh(&mut self) {
@@ -361,6 +364,11 @@ impl CliTools {
             Kind::Slack => {}
         }
         let marker = self.kind.skill_marker();
+        // A slack-cli of the user's own (its bin/install, a checkout) stays, and so do the skill
+        // links that work: they go with that slack-cli, not with Chathub's.
+        let own_cli = self.kind == Kind::Slack
+            && self.find_tool("slack-cli").map(|c| identity(&c))
+                != self.program.as_deref().map(identity);
         for dir in self.skill_dirs() {
             let _ = std::fs::create_dir_all(&dir);
             for skill in &self.skills {
@@ -368,6 +376,9 @@ impl CliTools {
                 let is_link = link
                     .symlink_metadata()
                     .is_ok_and(|m| m.file_type().is_symlink());
+                if own_cli && link.join("SKILL.md").exists() {
+                    continue;
+                }
                 if is_link || link.exists() {
                     // Replaced: a link of ours (into an install of the tool) or one that leads
                     // nowhere.
@@ -493,22 +504,24 @@ impl StatusJob {
     pub fn run(self) -> (bool, String) {
         let mut cmd = Command::new(&self.cli);
         cmd.args(["status", "--json"]).env_clear().envs(&self.env);
+        // It answers with JSON (and exits 0) signed in or not.
         match run_quietly(cmd, Duration::from_secs(30)) {
             Ok(out) => account_line(&out),
-            // Not signed in is a failed status too; its JSON still says so.
-            Err(why) if why.contains('{') => account_line(&why),
             Err(why) => (false, why),
         }
     }
 }
 
-/// What `slack-cli status --json` printed, in a line for the card.
+/// What `slack-cli status --json` printed, in a line for the card. Its stderr is in `out` too:
+/// the JSON is the first object with "workspaces", whatever comes before or after it.
 fn account_line(out: &str) -> (bool, String) {
-    let json = out
-        .find('{')
-        .zip(out.rfind('}'))
-        .filter(|(a, b)| a < b)
-        .and_then(|(a, b)| serde_json::from_str::<serde_json::Value>(&out[a..=b]).ok());
+    let json = out.match_indices('{').find_map(|(i, _)| {
+        serde_json::Deserializer::from_str(&out[i..])
+            .into_iter::<serde_json::Value>()
+            .next()
+            .and_then(Result::ok)
+            .filter(|v| v.get("workspaces").is_some())
+    });
     let Some(json) = json else {
         return (false, tr("Could not read slack-cli status"));
     };
@@ -538,8 +551,7 @@ fn account_line(out: &str) -> (bool, String) {
 }
 
 /// Runs a command that never gets input, killed if it takes longer than `limit`. What it
-/// printed (stdout and stderr), or on failure the last line it printed (all of it when that
-/// line is part of JSON) or why it did not start.
+/// printed (stdout and stderr), or on failure the last line it printed or why it did not start.
 fn run_quietly(mut cmd: Command, limit: Duration) -> Result<String, String> {
     let (mut out, w) = std::io::pipe().map_err(|e| e.to_string())?;
     let w2 = w.try_clone().map_err(|e| e.to_string())?;
@@ -579,12 +591,7 @@ fn run_quietly(mut cmd: Command, limit: Duration) -> Result<String, String> {
         kill_group();
         rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default()
     });
-    let trimmed = text.trim();
-    let last = if trimmed.ends_with('}') && trimmed.contains('{') {
-        trimmed.to_string()
-    } else {
-        trimmed.lines().last().unwrap_or("").to_string()
-    };
+    let last = text.trim().lines().last().unwrap_or("").to_string();
     match status {
         Some(s) if s.success() => Ok(text),
         Some(s) if last.is_empty() => Err(s.to_string()),
@@ -865,6 +872,59 @@ mod tests {
             account_line("oops } {"),
             (false, tr("Could not read slack-cli status"))
         );
+        // A warning on stderr with braces of its own, before and after the JSON.
+        assert_eq!(
+            account_line(
+                "note {x}\n{\"workspaces\": [{\"workspace\": \"A\", \"user\": \"b\", \"ok\": true}]}\nwarn: {y}\n"
+            ),
+            (true, trf("%1 as %2", &["A", "b"]))
+        );
+    }
+
+    #[test]
+    fn zalo_installs_through_the_current_link() {
+        // zalo-linux keeps each version in versions/ and points current at the one in use.
+        let h = &tempdir("clitools");
+        let share = h.join(".local/share/zalo-linux");
+        let version = share.join("versions/1");
+        write(&version.join("clients/zalo-cli.mjs"), "");
+        write(&version.join("skills/zalo/SKILL.md"), "---\n");
+        symlink("versions/1", share.join("current")).unwrap();
+        let mut tools = CliTools::new(Kind::Zalo, env(h, &h.join("empty")));
+        tools.refresh();
+        tools.install();
+        let current = share.join("current");
+        assert_eq!(tools.source.as_deref(), Some(current.as_path()));
+        assert_eq!(
+            std::fs::read_link(h.join(".claude/skills/zalo")).ok(),
+            Some(current.join("skills/zalo"))
+        );
+        let wrapper = std::fs::read_to_string(h.join(".local/bin/zalo-cli")).unwrap();
+        assert!(wrapper.contains("zalo-linux/current'"), "{wrapper}");
+    }
+
+    #[test]
+    fn the_users_own_slack_cli_keeps_its_skill() {
+        // slack-cli's bin/install: its program in ~/.local/bin and its skill linked.
+        let h = &tempdir("clitools");
+        let src = slack_bundle(h, true);
+        write_exe(&h.join(".local/bin/slack-cli"), "#!/bin/sh\n");
+        let own = h.join(".local/share/slack-cli/skills/slack");
+        write(&own.join("SKILL.md"), "---\n");
+        std::fs::create_dir_all(h.join(".claude/skills")).unwrap();
+        symlink(&own, h.join(".claude/skills/slack")).unwrap();
+        let mut e = env(h, &h.join("empty"));
+        e.insert("CHATHUB_SLACK_CLI".into(), src.to_string_lossy().into());
+        let mut tools = CliTools::new(Kind::Slack, e);
+        tools.refresh();
+        tools.install();
+        assert_eq!(tools.error, "");
+        assert_eq!(
+            std::fs::read_link(h.join(".claude/skills/slack")).ok(),
+            Some(own)
+        );
+        assert!(!h.join(".local/bin/slack-cli").is_symlink());
+        assert!(tools.skills_installed);
     }
 
     #[test]
