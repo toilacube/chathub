@@ -16,7 +16,7 @@ use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -48,6 +48,9 @@ const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_IN_FLIGHT: usize = 1024;
 /// A write to an agent that takes longer (it stopped reading) closes the connection.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A service out of sight keeps drawing this long after an agent attached to it or sent a
+/// command into it. agent-browser stays connected between commands, attached to every page.
+const DRIVING: Duration = Duration::from_secs(30);
 
 /// The service a page (DevTools target id) belongs to, if it is one of Chathub's.
 pub type Lookup = Arc<dyn Fn(&str) -> Option<WebService> + Send + Sync>;
@@ -89,6 +92,8 @@ struct Client {
     root: Option<String>,
     /// The agent's sessions on pages, frames and workers: session → (target, parent session).
     sessions: HashMap<String, (String, String)>,
+    /// When it last attached to or sent a command into each of those sessions.
+    used: HashMap<String, Instant>,
     /// Its commands sent to the browser and not answered yet.
     in_flight: usize,
 }
@@ -157,7 +162,11 @@ impl Bridge {
                     if stop.load(Ordering::SeqCst) {
                         return;
                     }
-                    let Ok(stream) = stream else { continue };
+                    let Ok(stream) = stream else {
+                        // Out of file descriptors, say: not a busy loop meanwhile.
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    };
                     let (bridge, token) = (bridge.clone(), token.clone());
                     let _ = std::thread::Builder::new()
                         .name("agent".into())
@@ -187,8 +196,9 @@ impl Bridge {
             .map(|l| l.port)
     }
 
-    /// The services an agent has a session in (each at most once). Chromium moves the mouse and
-    /// takes screenshots only when it draws, so the compositor keeps these drawing out of sight.
+    /// The services an agent used in the last `DRIVING` (each at most once). Chromium moves the
+    /// mouse and takes screenshots only when it draws, so the compositor keeps these drawing out
+    /// of sight. Sessions an agent only holds (auto-attached, idle) do not count.
     pub fn driven(&self) -> Vec<String> {
         let (targets, lookup) = {
             let inner = self.inner.lock().unwrap();
@@ -198,7 +208,12 @@ impl Bridge {
             let targets: Vec<String> = inner
                 .clients
                 .values()
-                .flat_map(|c| c.sessions.values().map(|(t, _)| t.clone()))
+                .flat_map(|c| {
+                    c.sessions
+                        .iter()
+                        .filter(|(s, _)| c.used.get(*s).is_some_and(|t| t.elapsed() < DRIVING))
+                        .map(|(_, (t, _))| t.clone())
+                })
                 .collect();
             (targets, b.lookup.clone())
         };
@@ -271,6 +286,7 @@ impl Bridge {
                     ) {
                         let parent = session.unwrap_or_else(|| c.root.clone().unwrap_or_default());
                         c.sessions.insert(sid.to_string(), (t, parent));
+                        c.used.insert(sid.to_string(), Instant::now());
                     }
                     inner.deliver(client, out);
                 }
@@ -303,6 +319,7 @@ impl Bridge {
             Some("Target.detachedFromTarget") => {
                 if let Some(child) = p["sessionId"].as_str() {
                     c.sessions.remove(child);
+                    c.used.remove(child);
                     detached = Some(child.to_string());
                 }
             }
@@ -323,6 +340,17 @@ impl Bridge {
 
     /// One agent's connection, from its HTTP upgrade to its close.
     fn serve(&self, stream: TcpStream, port: u16, token: &str) {
+        // 127.0.0.1 is every user's: only programs running as the user get in, even one that
+        // learned the secret (another user can read an agent's command line with `ps`).
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        if peer_uid(&stream) != Some(me) {
+            let mut w = &stream;
+            let _ = w.write_all(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            return;
+        }
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         let _ = stream.set_nodelay(true);
         let Ok(write_half) = stream.try_clone() else {
@@ -383,6 +411,7 @@ impl Bridge {
                     stream: shutdown,
                     root: None,
                     sessions: HashMap::new(),
+                    used: HashMap::new(),
                     in_flight: 0,
                 },
             );
@@ -506,7 +535,7 @@ impl Bridge {
                 .to_ascii_lowercase();
             let web = matches!(scheme.as_str(), "https" | "http" | "file");
             let svc = target.as_deref().zip(lookup).and_then(|(t, f)| f(t));
-            if let Some(svc) = svc.filter(|s| !web || !s.keeps_inside(url)) {
+            if let Some(svc) = svc.filter(|s| !web || !plain_url(url) || !s.keeps_inside(url)) {
                 return Some(error(
                     id,
                     -32000,
@@ -530,6 +559,9 @@ impl Bridge {
             ));
         }
         c.in_flight += 1;
+        if session != root {
+            c.used.insert(session.clone(), Instant::now());
+        }
         let our = inner.take_id();
         inner.pending.insert(
             our,
@@ -682,10 +714,26 @@ pub fn refused(method: &str, params: &Value) -> Option<&'static str> {
         "Browser.setDownloadBehavior" | "Page.setDownloadBehavior" => {
             "is refused: downloads go where Chathub puts them"
         }
+        // Cookies, storage and service workers hold the sign-ins: setting a cookie can expire it.
         "Network.clearBrowserCookies"
+        | "Network.deleteCookies"
+        | "Network.setCookie"
+        | "Network.setCookies"
         | "Storage.clearCookies"
+        | "Storage.setCookies"
         | "Storage.clearDataForOrigin"
-        | "Storage.clearDataForStorageKey" => "is refused: it would sign you out",
+        | "Storage.clearDataForStorageKey"
+        | "Storage.deleteStorageBucket"
+        | "IndexedDB.deleteDatabase"
+        | "IndexedDB.clearObjectStore"
+        | "IndexedDB.deleteObjectStoreEntries"
+        | "DOMStorage.clear"
+        | "DOMStorage.removeDOMStorageItem"
+        | "DOMStorage.setDOMStorageItem"
+        | "CacheStorage.deleteCache"
+        | "CacheStorage.deleteEntry"
+        | "ServiceWorker.unregister"
+        | "ServiceWorker.stopAllWorkers" => "is refused: it would sign you out",
         "Target.attachToTarget" if params["flatten"] != json!(true) => {
             "needs flatten: true through Chathub"
         }
@@ -703,6 +751,48 @@ pub fn refused(method: &str, params: &Value) -> Option<&'static str> {
         m if m.starts_with("Extensions.") => "is not available through Chathub",
         _ => return None,
     })
+}
+
+/// A URL whose host Chromium reads as `host_of` does. Chromium takes `\` for `/` in http(s)
+/// URLs and drops tabs and newlines, so `https://evil.example\@www.messenger.com/` would pass
+/// for messenger.com and load evil.example; a `%` in the host is decoded by Chromium only.
+fn plain_url(url: &str) -> bool {
+    let authority = url.split_once("://").map_or("", |(_, rest)| {
+        rest.split(['/', '?', '#']).next().unwrap_or("")
+    });
+    let host = authority.rsplit('@').next().unwrap_or("");
+    !url.chars()
+        .any(|c| c == '\\' || c.is_whitespace() || c.is_control())
+        && !host.contains('%')
+}
+
+/// The uid of the program at the other end of a loopback connection, from the kernel's socket
+/// table: the peer's socket is the one whose local end is the connection's remote one and the
+/// other way round. None when the table cannot tell.
+fn peer_uid(stream: &TcpStream) -> Option<u32> {
+    let (ours, theirs) = (
+        stream.local_addr().ok()?.port(),
+        stream.peer_addr().ok()?.port(),
+    );
+    // 127.0.0.1 as the table prints it (little- or big-endian), also inside an IPv6 one.
+    let is = |addr: &str, port: u16| {
+        let (ip, p) = addr.rsplit_once(':').unwrap_or_default();
+        u16::from_str_radix(p, 16) == Ok(port)
+            && (ip.ends_with("0100007F") || ip.ends_with("7F000001"))
+    };
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let Ok(text) = std::fs::read_to_string(table) else {
+            continue;
+        };
+        for line in text.lines().skip(1) {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            // A socket in TIME_WAIT (06) belongs to nobody (uid 0).
+            if f.len() > 7 && f[3] != "06" && is(f[1], theirs) && is(f[2], ours) {
+                return f[7].parse().ok();
+            }
+        }
+    }
+    None
 }
 
 fn error(id: Value, code: i64, message: &str) -> Value {
@@ -925,7 +1015,12 @@ mod tests {
             "Browser.setContentsSize",
             "Browser.setDownloadBehavior",
             "Network.clearBrowserCookies",
+            "Network.deleteCookies",
+            "Network.setCookie",
             "Storage.clearDataForOrigin",
+            "IndexedDB.deleteDatabase",
+            "DOMStorage.clear",
+            "ServiceWorker.unregister",
             "Target.attachToBrowserTarget",
             "Target.sendMessageToTarget",
             "Tethering.bind",
@@ -940,7 +1035,8 @@ mod tests {
             "Accessibility.getFullAXTree",
             "Target.getTargets",
             "Target.setDiscoverTargets",
-            "Network.deleteCookies",
+            "Network.getCookies",
+            "DOMStorage.getDOMStorageItems",
             "Emulation.clearDeviceMetricsOverride",
         ] {
             assert_eq!(refused(m, &none), None, "{m}");
@@ -958,6 +1054,32 @@ mod tests {
             refused("Target.setAutoAttach", &json!({ "autoAttach": false })),
             None
         );
+    }
+
+    #[test]
+    fn takes_only_urls_whose_host_chromium_reads_the_same() {
+        assert!(plain_url("https://www.messenger.com/t/123?x=a%20b"));
+        // Encoded in the user part, the host is still messenger.com.
+        assert!(plain_url("https://evil.example%2F@www.messenger.com/"));
+        for url in [
+            "https://evil.example\\@www.messenger.com/",
+            "https://evil.example\\.messenger.com/",
+            "https://evil.example\t@www.messenger.com/",
+            "https://evil.example\n.messenger.com/",
+            "https://evil%2Eexample.messenger.com/",
+            "https://www.messenger.com%2eevil.example/",
+        ] {
+            assert!(!plain_url(url), "{url:?}");
+        }
+    }
+
+    #[test]
+    fn knows_the_user_at_the_other_end() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        // SAFETY: geteuid has no preconditions.
+        assert_eq!(peer_uid(&server), Some(unsafe { libc::geteuid() }));
     }
 
     #[test]

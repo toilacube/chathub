@@ -13,10 +13,11 @@
 
 - Settings → AI agents: when allowed, agent-browser and other DevTools clients
   use Messenger, WhatsApp and X in Chathub's Chromium, on a local address with
-  a secret that `chathub --cdp-url` prints. Off by default; closing the
-  browser or a service, new tabs, resizing, clearing cookies and leaving a
-  service's site are refused ([docs/agents.md](docs/agents.md)). A Claude Code
-  skill in `skills/chathub-web`.
+  a secret that `chathub --cdp-url` prints, for programs running as you only.
+  Off by default; closing the browser or a service, new tabs, resizing,
+  deleting cookies or site storage and leaving a service's site are refused
+  ([docs/agents.md](docs/agents.md)). A Claude Code skill in
+  `skills/chathub-web`.
 
 - `CLAUDE.md`: work happens in the Rust app; the Qt app in `legacy/` is
   reference only.

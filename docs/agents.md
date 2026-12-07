@@ -44,9 +44,10 @@ ab close                  # disconnects; Chathub and its pages stay
 every command: without it agent-browser starts a browser of its own, which is
 not signed in to anything.
 
-A service out of sight in Chathub still works: while an agent has a session
-on its page, Chathub keeps drawing it, so clicks, typing and screenshots work
-without switching to it.
+A service out of sight in Chathub still works: for 30 s after an agent
+attaches to its page or sends a command into it, Chathub keeps drawing it, so
+clicks, typing and screenshots work without switching to it. A page an agent
+only stays attached to goes back to not drawing.
 
 For Claude Code there is a skill in
 [`skills/chathub-web`](../skills/chathub-web/SKILL.md). Link it into your
@@ -73,8 +74,8 @@ says why):
 | `Target.createTarget`, `Target.createBrowserContext` / `disposeBrowserContext` | no new tabs or profiles: use a service's page (`ab tab`) |
 | `Emulation.setDeviceMetricsOverride`, `setVisibleSize`, `Browser.setWindowBounds`, `setContentsSize` | the page is as big as its pane |
 | `Browser.setDownloadBehavior`, `Page.setDownloadBehavior` | downloads go where Chathub puts them |
-| `Network.clearBrowserCookies`, `Storage.clearCookies`, `clearDataForOrigin`, `clearDataForStorageKey` | it would sign you out |
-| `Page.navigate` to another site, or to a `data:`, `about:` or `blob:` page | a service's page stays on its site (`messenger.com`/`facebook.com`, `whatsapp.com`, `x.com`/`twitter.com`, and their sign-in pages); frames inside it may go anywhere |
+| `Network.clearBrowserCookies`, `deleteCookies`, `setCookie(s)`, `Storage.clearCookies`, `setCookies`, `clearDataForOrigin`, `clearDataForStorageKey`, `deleteStorageBucket`, `IndexedDB.deleteDatabase`, `clearObjectStore`, `deleteObjectStoreEntries`, `DOMStorage.clear`, `setDOMStorageItem`, `removeDOMStorageItem`, `CacheStorage.deleteCache`, `deleteEntry`, `ServiceWorker.unregister`, `stopAllWorkers` | it would sign you out (reading them is allowed) |
+| `Page.navigate` to another site, to a URL with `\`, whitespace or `%` in its host, or to a `data:`, `about:` or `blob:` page | a service's page stays on its site (`messenger.com`/`facebook.com`, `whatsapp.com`, `x.com`/`twitter.com`, and their sign-in pages); frames inside it may go anywhere |
 | `Target.attachToTarget` / `setAutoAttach` without `flatten: true`, `Target.sendMessageToTarget`, `attachToBrowserTarget`, `exposeDevToolsProtocol`, `setRemoteLocations`, `Tethering.bind`, `Browser.executeBrowserCommand`, `Extensions.*` | not available through Chathub |
 
 These rules stop mistakes. They are not a sandbox: an agent that runs
@@ -83,6 +84,10 @@ JavaScript in a page can still do anything that page can.
 ## Who can connect
 
 - Only programs on this computer: the address is on `127.0.0.1`.
+- Only programs running as you: Chathub looks up the user of the other end of
+  each connection in the kernel's socket table (`/proc/net/tcp`) and answers
+  anyone else `403`. 127.0.0.1 is shared by every user of the computer, and
+  the secret is in an agent's command line, which `ps` shows them.
 - Only programs that know the secret path (128 random bits); any other path
   gets `404`. A program gets the path from `chathub --cdp-url`, through the
   control socket (`0600`, peer uid checked): programs running as you.
