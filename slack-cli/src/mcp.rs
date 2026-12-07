@@ -548,6 +548,8 @@ pub fn handle(msg: &Value) -> Option<Value> {
         "tools/list" => json!({"tools": TOOLS.iter().map(|t| json!({
             "name": t.name, "description": t.desc, "inputSchema": schema(t),
         })).collect::<Vec<_>>()}),
+        // a call without an id (a notification) would act with no one to tell
+        "tools/call" if id.is_none() => return None,
         "tools/call" => call_tool(
             msg["params"]["name"].as_str().unwrap_or(""),
             &msg["params"]["arguments"],

@@ -735,11 +735,13 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             _ => " message ".to_string(),
         },
     };
-    let text: String = app.input.iter().collect();
+    // pasted line breaks stay in the message; here they show as ↵ on one line
+    let shown = |c: &char| if *c == '\n' { '↵' } else { *c };
+    let text: String = app.input.iter().map(shown).collect();
     let inner_w = rows[1].width.saturating_sub(2) as usize;
     let before: usize = app.input[..app.cursor]
         .iter()
-        .map(|c| c.width().unwrap_or(0))
+        .map(|c| shown(c).width().unwrap_or(0))
         .sum();
     let scroll = before.saturating_sub(inner_w.saturating_sub(1));
     let input = Paragraph::new(text).scroll((0, scroll as u16)).block(
@@ -778,15 +780,23 @@ pub fn run(ctx: &Ctx) -> Result<()> {
     });
 
     let mut term = ratatui::init();
+    // a paste arrives whole, so its line breaks do not press Enter (send) once per line
+    let _ = crossterm::execute!(std::io::stdout(), event::EnableBracketedPaste);
     let result = (|| -> Result<()> {
         while !app.quit {
             term.draw(|f| draw(f, &mut app))?;
-            if event::poll(Duration::from_millis(200))?
-                && let Event::Key(k) = event::read()?
-                && k.kind == KeyEventKind::Press
-                && let Err(e) = on_key(&s, &mut app, k)
-            {
-                app.status = format!("error: {e:#}");
+            if event::poll(Duration::from_millis(200))? {
+                let r = match event::read()? {
+                    Event::Key(k) if k.kind == KeyEventKind::Press => on_key(&s, &mut app, k),
+                    Event::Paste(text) => {
+                        on_paste(&mut app, &text);
+                        Ok(())
+                    }
+                    _ => Ok(()),
+                };
+                if let Err(e) = r {
+                    app.status = format!("error: {e:#}");
+                }
             }
             while let Ok(e) = rx.try_recv() {
                 on_event(&s, &mut app, &e);
@@ -794,8 +804,26 @@ pub fn run(ctx: &Ctx) -> Result<()> {
         }
         Ok(())
     })();
+    let _ = crossterm::execute!(std::io::stdout(), event::DisableBracketedPaste);
     ratatui::restore();
     result
+}
+
+/// Pasted text goes into the input as it is, line breaks included; nothing is sent.
+pub fn on_paste(app: &mut App, text: &str) {
+    if app.focus != Focus::Input {
+        return;
+    }
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    // a filter or emoji is one line
+    let one_line = matches!(app.prompt, Prompt::Filter | Prompt::React);
+    for c in text.chars() {
+        let c = if one_line && c == '\n' { ' ' } else { c };
+        if c == '\n' || !c.is_control() {
+            app.input.insert(app.cursor, c);
+            app.cursor += 1;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -931,5 +959,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(app.focus, Focus::Messages);
+    }
+
+    #[test]
+    fn a_paste_stays_one_message() {
+        let mut app = App::new("Test");
+        app.focus = Focus::Input;
+        on_paste(&mut app, "dòng 1\r\ndòng 2\n");
+        assert_eq!(app.input_text(), "dòng 1\ndòng 2\n");
+        app.set_input("");
+        app.prompt = Prompt::Filter;
+        on_paste(&mut app, "ab\ncd");
+        assert_eq!(app.input_text(), "ab cd");
     }
 }

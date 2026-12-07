@@ -264,10 +264,38 @@ pub enum Cmd {
     Mcp,
 }
 
+/// Everything but reading: such commands name chats and people exactly.
+fn changes_something(cmd: &Cmd) -> bool {
+    !matches!(
+        cmd,
+        Cmd::Status
+            | Cmd::Login
+            | Cmd::Chats { .. }
+            | Cmd::Unread
+            | Cmd::Read { .. }
+            | Cmd::Search { .. }
+            | Cmd::Mentions { .. }
+            | Cmd::Threads { .. }
+            | Cmd::Watch { .. }
+            | Cmd::Info { .. }
+            | Cmd::Members { .. }
+            | Cmd::People { .. }
+            | Cmd::Profile { .. }
+            | Cmd::Link { .. }
+            | Cmd::Download { .. }
+            | Cmd::Pins { .. }
+            | Cmd::Scheduled
+            | Cmd::Drafts
+            | Cmd::Tui
+            | Cmd::Mcp
+    )
+}
+
 /// Commands with one result (everything but login, watch, tui, mcp).
 pub fn run_out(cli: &Cli) -> Result<Out> {
     let ctx = Ctx {
         workspace: cli.workspace.clone(),
+        strict: changes_something(&cli.cmd),
     };
     let c = &ctx;
     fn opt(s: &Option<String>) -> Option<&str> {
@@ -487,6 +515,7 @@ fn main() {
     let cli = Cli::parse();
     let ctx = Ctx {
         workspace: cli.workspace.clone(),
+        strict: changes_something(&cli.cmd),
     };
     let result = match &cli.cmd {
         Cmd::Login => login(),

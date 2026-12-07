@@ -100,10 +100,16 @@ pub struct Slack {
 
 impl Slack {
     pub fn new(ws: Workspace) -> Self {
-        // A workspace's own host (https://x.slack.com), or a test server.
+        // A workspace's own host (https://x.slack.com), or a test server on this computer.
         let api_base = match ws.url.split_once("://") {
             Some((scheme, rest)) if !rest.is_empty() => {
-                format!("{scheme}://{}", rest.split('/').next().unwrap_or(rest))
+                let host = rest.split('/').next().unwrap_or(rest);
+                let base = format!("{scheme}://{host}");
+                if (scheme == "https" && is_slack_host(host)) || is_loopback(&base) {
+                    base
+                } else {
+                    "https://slack.com".into()
+                }
             }
             _ => "https://slack.com".into(),
         };
@@ -216,7 +222,8 @@ impl Slack {
             let r = self.call(method, params.clone())?;
             out.extend(r[key].as_array().cloned().unwrap_or_default());
             let cursor = r["response_metadata"]["next_cursor"].as_str().unwrap_or("");
-            if cursor.is_empty() || out.len() >= max {
+            let stuck = params.get("cursor").is_some_and(|c| c == cursor);
+            if cursor.is_empty() || stuck || out.len() >= max {
                 return Ok(out);
             }
             params.set("cursor", cursor.into());
@@ -249,8 +256,20 @@ impl Slack {
         }
     }
 
-    /// A private file (url_private[_download]) with this session.
+    /// A private file (url_private[_download]) with this session. The session only goes
+    /// to Slack: a file shared from elsewhere (a "remote" file) can point anywhere.
     pub fn download(&self, url: &str) -> Result<Vec<u8>> {
+        let host = url
+            .strip_prefix("https://")
+            .and_then(|r| r.split(['/', '?', '#']).next())
+            .unwrap_or("");
+        let to_slack = is_slack_host(host)
+            || (url.starts_with(&format!("{}/", self.api_base)) && is_loopback(&self.api_base));
+        if !to_slack {
+            bail!(
+                "not downloading {url}: it is not on Slack, and the Slack session is sent only to Slack; open the link in a browser"
+            );
+        }
         let resp = self
             .agent
             .get(url)
@@ -394,8 +413,10 @@ impl Slack {
         name
     }
 
-    /// A person: "me", an id, "@handle" or a unique part of a name (accents optional).
-    pub fn resolve_user(&self, query: &str) -> Result<User> {
+    /// A person: "me", an id, "@handle" or a name (accents optional). A unique part of a
+    /// name is enough only when `strict` is off (reading); acting on someone needs the
+    /// whole name, so "an" never means "Tuấn".
+    pub fn resolve_user(&self, query: &str, strict: bool) -> Result<User> {
         let q = query.trim();
         if q == "me" || q == "@me" {
             return Ok(self.user(self.me()));
@@ -418,12 +439,25 @@ impl Slack {
             .copied()
             .filter(|u| keys(u).iter().flatten().any(|n| fold(n) == fq))
             .collect();
-        if hits.is_empty() {
+        let mut partial = false;
+        if hits.is_empty() && !fq.is_empty() {
+            partial = true;
             hits = live
                 .iter()
                 .copied()
                 .filter(|u| keys(u).iter().flatten().any(|n| fold(n).contains(&fq)))
                 .collect();
+        }
+        if partial && strict && !hits.is_empty() {
+            bail!(
+                "no one is called exactly \"{q}\" in {}; did you mean {}? Give the whole name, @handle or id",
+                self.ws.name,
+                hits.iter()
+                    .take(8)
+                    .map(|u| format!("{} (@{}, {})", u.name, u.handle, u.id))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            );
         }
         match hits.len() {
             1 => Ok(hits[0].clone()),
@@ -543,8 +577,10 @@ impl Slack {
     }
 
     /// A chat given as an id (C…/D…/G…), "#channel", "@person", a person's name, a group's
-    /// members, "me" (your own DM), or a message link.
-    pub fn resolve(&self, query: &str) -> Result<ChatRef> {
+    /// members, "me" (your own DM), or a message link. Exact names win: a chat, then a
+    /// person. A unique part of a name is enough only when `strict` is off (reading), so a
+    /// message for "lan" never lands in "#plan-q4".
+    pub fn resolve(&self, query: &str, strict: bool) -> Result<ChatRef> {
         let q = query.trim();
         if q.is_empty() {
             bail!("which chat?");
@@ -552,7 +588,12 @@ impl Slack {
         let link = regex::Regex::new(r"/archives/([CDG][A-Z0-9]+)(?:/p(\d{10})(\d{6}))?").unwrap();
         let thread_param = regex::Regex::new(r"[?&]thread_ts=(\d+\.\d+)").unwrap();
         let id_re = regex::Regex::new(r"^[CDG][A-Z0-9]{6,}$").unwrap();
-        if let Some(m) = link.captures(q).or_else(|| id_re.captures(q)) {
+        // an id has digits; "GENERAL" is a name
+        let id_like = id_re.is_match(q) && q.chars().any(|c| c.is_ascii_digit());
+        if let Some(m) = link
+            .captures(q)
+            .or_else(|| id_like.then(|| id_re.captures(q)).flatten())
+        {
             let id = m.get(1).map_or(q, |g| g.as_str());
             let ts = m
                 .get(2)
@@ -586,19 +627,75 @@ impl Slack {
             .collect();
         let name = |c: &Conv| fold(c.name.trim_start_matches(['#', '@']));
         let mut hits: Vec<&Conv> = pool.iter().copied().filter(|c| name(c) == fq).collect();
-        if hits.is_empty() {
+        // a person by their exact name, @handle or id (a DM not open yet, or named otherwise)
+        if hits.is_empty() && !q.starts_with('#') {
+            match self.resolve_user(q, true) {
+                Ok(u) => {
+                    let dm = convs
+                        .iter()
+                        .find(|c| c.kind == "dm" && c.user_id.as_deref() == Some(u.id.as_str()));
+                    return match dm {
+                        Some(c) => Ok(ChatRef {
+                            conv: c.clone(),
+                            thread_ts: None,
+                            message_ts: None,
+                        }),
+                        None => self.open_dm(&[u.id]),
+                    };
+                }
+                Err(e) if e.to_string().contains("several") => return Err(e),
+                Err(_) => {}
+            }
+        }
+        let mut partial = false;
+        if hits.is_empty() && !fq.is_empty() {
+            partial = true;
             hits = pool
                 .iter()
                 .copied()
                 .filter(|c| name(c).contains(&fq))
                 .collect();
         }
-        // a person you have no DM open with yet
-        if hits.is_empty() && !q.starts_with('#') {
-            match self.resolve_user(q) {
+        // when reading, a unique part of a person's name
+        if hits.is_empty() && !q.starts_with('#') && !strict {
+            match self.resolve_user(q, false) {
                 Ok(u) => return self.open_dm(&[u.id]),
                 Err(e) if e.to_string().contains("several") => return Err(e),
                 Err(_) => {}
+            }
+        }
+        if partial && strict {
+            let mut like: Vec<String> = hits
+                .iter()
+                .map(|c| format!("{} ({})", c.name, c.id))
+                .collect();
+            if !q.starts_with('#') {
+                let users = self.users()?;
+                like.extend(
+                    users
+                        .values()
+                        .filter(|u| !u.deleted)
+                        .filter(|u| {
+                            [Some(&u.name), Some(&u.handle), u.real_name.as_ref()]
+                                .into_iter()
+                                .flatten()
+                                .any(|n| fold(n).contains(&fq))
+                        })
+                        .filter(|u| {
+                            !hits
+                                .iter()
+                                .any(|c| c.user_id.as_deref() == Some(u.id.as_str()))
+                        })
+                        .map(|u| format!("{} (@{}, {})", u.name, u.handle, u.id)),
+                );
+            }
+            if !like.is_empty() {
+                like.truncate(8);
+                bail!(
+                    "no chat or person is called exactly \"{q}\" in {}; did you mean {}? Give the whole name or the id",
+                    self.ws.name,
+                    like.join("; ")
+                );
             }
         }
         match hits.len() {
@@ -898,12 +995,16 @@ impl Slack {
                 )?,
             };
             msgs.extend(r["messages"].as_array().cloned().unwrap_or_default());
-            cursor = r["response_metadata"]["next_cursor"]
+            let next = r["response_metadata"]["next_cursor"]
                 .as_str()
                 .filter(|c| !c.is_empty())
                 .map(str::to_string);
+            let stuck = next.is_some() && next == cursor;
+            cursor = next;
             has_more = r["has_more"].as_bool().unwrap_or(false) && cursor.is_some();
-            if cursor.is_none() || msgs.len() >= want {
+            // a thread comes oldest first: read it to the end to have its latest replies
+            let enough = thread.is_none() && msgs.len() >= want;
+            if cursor.is_none() || stuck || enough || msgs.len() >= 50_000 {
                 break;
             }
         }
@@ -914,9 +1015,25 @@ impl Slack {
                 .unwrap_or(0.0)
         };
         msgs.sort_by(|a, b| key(a).total_cmp(&key(b)));
-        if thread.is_none() && msgs.len() > want {
-            msgs.drain(..msgs.len() - want);
-            has_more = true;
+        match thread {
+            None if msgs.len() > want => {
+                msgs.drain(..msgs.len() - want);
+                has_more = true;
+            }
+            // the parent, then the last `want` replies
+            Some(t) if msgs.len() > want + 1 => {
+                let parent = msgs.iter().position(|m| m["ts"].as_str() == Some(t));
+                let keep_from = msgs.len() - want;
+                let mut kept: Vec<Value> = parent
+                    .filter(|&i| i < keep_from)
+                    .map(|i| msgs[i].clone())
+                    .into_iter()
+                    .collect();
+                kept.extend(msgs.drain(keep_from..));
+                msgs = kept;
+                has_more = true;
+            }
+            _ => {}
         }
         Ok((msgs.iter().map(|m| self.normalize(m)).collect(), has_more))
     }
@@ -950,24 +1067,26 @@ impl Slack {
 
     /// The newest message of mine in a chat or thread ("last" in edit/delete).
     pub fn my_last_message(&self, channel: &str, thread: Option<&str>) -> Result<String> {
-        let r = match thread {
-            Some(t) => self.call(
+        let all = match thread {
+            // oldest first: the whole thread, so "last" is the newest
+            Some(t) => self.paginate(
                 "conversations.replies",
                 P::new().s("channel", channel).s("ts", t).s("limit", 200),
+                "messages",
+                50_000,
             )?,
             None => self.call(
                 "conversations.history",
                 P::new().s("channel", channel).s("limit", 100),
-            )?,
+            )?["messages"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
         };
-        let mut mine: Vec<&Value> = r["messages"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter(|m| m["user"].as_str() == Some(self.me()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut mine: Vec<&Value> = all
+            .iter()
+            .filter(|m| m["user"].as_str() == Some(self.me()))
+            .collect();
         mine.sort_by(|a, b| {
             let k = |m: &Value| {
                 m["ts"]
@@ -1014,6 +1133,29 @@ impl Slack {
         }
         json!([{"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": elements}]}])
     }
+}
+
+/// slack.com or a subdomain of it (x.slack.com, files.slack.com, ...), with an optional
+/// port; never "user@host" or "evilslack.com".
+pub fn is_slack_host(host: &str) -> bool {
+    if host.contains('@') {
+        return false;
+    }
+    let h = host.split(':').next().unwrap_or("").to_ascii_lowercase();
+    h == "slack.com" || h.ends_with(".slack.com")
+}
+
+/// A test server on this computer (http://127.0.0.1:port, http://localhost:port).
+fn is_loopback(base: &str) -> bool {
+    let Some(rest) = base.strip_prefix("http://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    !host.contains('@')
+        && matches!(
+            host.rsplit_once(':').map_or(host, |(h, _)| h),
+            "127.0.0.1" | "localhost" | "[::1]"
+        )
 }
 
 pub fn slim_user(u: &Value) -> User {
@@ -1125,4 +1267,33 @@ pub fn open_workspaces(pick: Option<&str>) -> Result<Vec<Slack>> {
         );
     }
     Ok(vec![Slack::new(hits[0].clone())])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_session_goes_only_to_slack() {
+        for ok in [
+            "slack.com",
+            "files.slack.com",
+            "dsai.slack.com:443",
+            "X.Slack.com",
+        ] {
+            assert!(is_slack_host(ok), "{ok}");
+        }
+        for bad in [
+            "evilslack.com",
+            "slack.com.evil.net",
+            "slack.com@evil.net",
+            "files.example.net",
+            "",
+        ] {
+            assert!(!is_slack_host(bad), "{bad}");
+        }
+        assert!(is_loopback("http://127.0.0.1:8080"));
+        assert!(!is_loopback("https://127.0.0.1:8080"));
+        assert!(!is_loopback("http://127.0.0.1@evil.net"));
+    }
 }

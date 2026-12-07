@@ -55,7 +55,13 @@ pub fn local_time(secs: i64) -> String {
 fn relative(s: &str) -> Option<Duration> {
     let s = s.trim();
     let unit = s.chars().last()?;
-    let n: i64 = s[..s.len() - unit.len_utf8()].trim().parse().ok()?;
+    // whole positive amounts, small enough that adding them to now cannot overflow
+    let n: i64 = s[..s.len() - unit.len_utf8()]
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (1..=1_000_000).contains(n))?
+        .into();
     match unit {
         'w' => Some(Duration::weeks(n)),
         'd' => Some(Duration::days(n)),
@@ -131,7 +137,9 @@ pub fn parse_future(s: &str) -> Result<i64> {
 
 /// A duration in minutes: "30m", "2h", "1d" or a bare number of minutes.
 pub fn parse_minutes(s: &str) -> Result<i64> {
-    if let Ok(n) = s.trim().parse::<i64>() {
+    if let Ok(n) = s.trim().parse::<i64>()
+        && n > 0
+    {
         return Ok(n);
     }
     match relative(s) {

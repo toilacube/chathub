@@ -100,10 +100,12 @@ fn answer(method: &str, p: &[(String, String)]) -> Value {
         "users.list" => ok(json!({"members": [
             {"id": "UME", "name": "me", "profile": {"display_name": "Lê Hoàng"}},
             {"id": "U2", "name": "thuy", "profile": {"real_name": "Thuy Hoang"}},
-            {"id": "U3", "name": "le", "profile": {"display_name": "Lê"}}]})),
+            {"id": "U3", "name": "le", "profile": {"display_name": "Lê"}},
+            {"id": "U4", "name": "lananh", "profile": {"real_name": "Lan Anh"}}]})),
         "users.conversations" => ok(json!({"channels": [
             {"id": "C0AAAA01", "name": "general", "is_channel": true},
             {"id": "C0AAAA02", "name": "general-vn", "is_channel": true},
+            {"id": "C0AAAA03", "name": "plan-q4", "is_channel": true},
             {"id": "D0AAAA01", "is_im": true, "user": "U2"},
             {"id": "D0AAAAME", "is_im": true, "user": "UME"}]})),
         "conversations.open" => ok(json!({"channel": {"id": "D0AAAAME"}})),
@@ -127,6 +129,26 @@ fn answer(method: &str, p: &[(String, String)]) -> Value {
             ok(json!({"messages": page, "has_more": more,
                 "response_metadata": {"next_cursor": if more { (start + page.len()).to_string() } else { String::new() }}}))
         }
+        // a thread of 250 replies, oldest first, 200 a page
+        "conversations.replies" => {
+            let all: Vec<Value> = (0..=250)
+                .map(|i| {
+                    json!({"type": "message", "user": if i % 2 == 1 { "UME" } else { "U2" },
+                    "text": format!("reply {i}"), "thread_ts": "1790000000.000100",
+                    "ts": format!("{}.000100", 1790000000 + i * 60)})
+                })
+                .collect();
+            let start: usize = get("cursor").and_then(|c| c.parse().ok()).unwrap_or(0);
+            let page: Vec<Value> = all.iter().skip(start).take(200).cloned().collect();
+            let more = start + page.len() < all.len();
+            ok(json!({"messages": page, "has_more": more,
+                "response_metadata": {"next_cursor": if more { (start + page.len()).to_string() } else { String::new() }}}))
+        }
+        // a file shared from elsewhere: its link is not on Slack
+        "files.info" => ok(
+            json!({"file": {"id": "F0REMOTE", "name": "x.pdf", "is_external": true,
+            "url_private": "https://files.example.net/x.pdf"}}),
+        ),
         "chat.postMessage" => ok(json!({"ts": "1795000000.000200", "channel": get("channel")})),
         "chat.update"
         | "chat.delete"
@@ -451,4 +473,110 @@ fn channel_management_and_delete() {
         env.calls("chat.delete")[0].get("ts"),
         Some("1790000060.000100")
     );
+}
+
+#[test]
+fn writing_needs_the_whole_name() {
+    let env = setup("strict");
+    // "lan" is part of "#plan-q4" and of "Lan Anh": a message must not go to either
+    let (code, _, err) = env.run(&["send", "lan", "Gửi em file"]);
+    assert_eq!(code, 1);
+    assert!(
+        err.contains("exactly \"lan\"") && err.contains("Lan Anh"),
+        "{err}"
+    );
+    let (code, _, err) = env.run(&["send", "plan", "hi"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("#plan-q4 (C0AAAA03)"), "{err}");
+    let (code, _, err) = env.run(&["channel", "invite", "general", "an"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("exactly \"an\""), "{err}");
+    assert!(env.calls("chat.postMessage").is_empty());
+    assert!(env.calls("conversations.invite").is_empty());
+
+    // the whole name, a handle or the channel's name is enough
+    let (code, _, err) = env.run(&["send", "Lan Anh", "hi"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = env.run(&["send", "#plan-q4", "hi"]);
+    assert_eq!(code, 0, "{err}");
+    let sent: Vec<_> = env
+        .calls("chat.postMessage")
+        .iter()
+        .map(|c| c.get("channel").unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        sent,
+        ["D0AAAAME", "C0AAAA03"],
+        "Lan Anh's DM is opened, then #plan-q4"
+    );
+
+    // reading still takes a unique part
+    let (code, out, err) = env.run(&["read", "plan", "-n", "1"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("#plan-q4"), "{out}");
+
+    // a --thread that is not a ts or link is an error, not a message in the channel
+    let (code, _, err) = env.run(&["send", "#general", "hi", "--thread", "nonsense"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("--thread \"nonsense\""), "{err}");
+    let (code, _, err) = env.run(&[
+        "send",
+        "#general",
+        "in the thread",
+        "--thread",
+        "https://testteam.slack.com/archives/C0AAAA01/p1790000060000100",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        env.calls("chat.postMessage")
+            .last()
+            .unwrap()
+            .get("thread_ts"),
+        Some("1790000060.000100")
+    );
+}
+
+#[test]
+fn long_threads_show_and_edit_their_latest_replies() {
+    let env = setup("thread");
+    let (code, out, err) = env.run(&[
+        "read",
+        "general",
+        "--thread",
+        "1790000000.000100",
+        "-n",
+        "3",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains(": reply 0"), "the parent: {out}");
+    assert!(
+        out.contains(": reply 248") && out.contains(": reply 250"),
+        "{out}"
+    );
+    assert!(!out.contains(": reply 247"), "{out}");
+    assert_eq!(env.calls("conversations.replies").len(), 2);
+
+    let (code, _, err) = env.run(&[
+        "edit",
+        "https://testteam.slack.com/archives/C0AAAA01?thread_ts=1790000000.000100",
+        "last",
+        "fixed",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    // my newest reply is 249, on the second page
+    assert_eq!(
+        env.calls("chat.update")[0].get("ts"),
+        Some("1790014940.000100")
+    );
+}
+
+#[test]
+fn the_session_never_goes_to_a_file_host_outside_slack() {
+    let env = setup("download");
+    let dir = env.tmp.join("dl");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (code, _, err) = env.run(&["download", "F0REMOTE", "-o", dir.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(err.contains("not on Slack"), "{err}");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 }

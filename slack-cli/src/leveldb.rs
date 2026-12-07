@@ -22,7 +22,7 @@ fn varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
 }
 
 fn le(buf: &[u8], pos: usize, n: usize) -> Option<usize> {
-    let bytes = buf.get(pos..pos + n)?;
+    let bytes = span(buf, pos, n)?;
     Some(
         bytes
             .iter()
@@ -31,10 +31,19 @@ fn le(buf: &[u8], pos: usize, n: usize) -> Option<usize> {
     )
 }
 
+/// `n` bytes at `pos`, if the buffer has them (lengths come from files that may be torn).
+fn span(buf: &[u8], pos: usize, n: usize) -> Option<&[u8]> {
+    buf.get(pos..pos.checked_add(n)?)
+}
+
 /// Snappy's raw format (no framing), as LevelDB uses it for blocks.
 pub fn snappy_decompress(src: &[u8]) -> Option<Vec<u8>> {
     let mut pos = 0;
-    let len = varint(src, &mut pos)? as usize;
+    let len = usize::try_from(varint(src, &mut pos)?).ok()?;
+    // a copy element is at most 5 bytes for 64 out, so more than that is a broken length
+    if len > src.len().saturating_mul(64) {
+        return None;
+    }
     let mut out: Vec<u8> = Vec::with_capacity(len);
     while pos < src.len() {
         let tag = src[pos];
@@ -47,9 +56,12 @@ pub fn snappy_decompress(src: &[u8]) -> Option<Vec<u8>> {
                 n = le(src, pos, bytes)?;
                 pos += bytes;
             }
-            n += 1;
-            out.extend_from_slice(src.get(pos..pos + n)?);
+            n = n.checked_add(1)?;
+            out.extend_from_slice(span(src, pos, n)?);
             pos += n;
+            if out.len() > len {
+                return None;
+            }
             continue;
         }
         let (n, off) = match kind {
@@ -70,7 +82,7 @@ pub fn snappy_decompress(src: &[u8]) -> Option<Vec<u8>> {
                 ((tag >> 2) as usize + 1, off)
             }
         };
-        if off == 0 || off > out.len() {
+        if off == 0 || off > out.len() || out.len() + n > len {
             return None;
         }
         // The copy may overlap what it writes.
@@ -89,8 +101,8 @@ struct Entry {
 }
 
 fn read_block(file: &[u8], offset: usize, size: usize) -> Option<Vec<u8>> {
-    let raw = file.get(offset..offset + size)?;
-    match file.get(offset + size)? {
+    let raw = span(file, offset, size)?;
+    match file.get(offset.checked_add(size)?)? {
         1 => snappy_decompress(raw),
         _ => Some(raw.to_vec()),
     }
@@ -102,18 +114,23 @@ fn block_entries(block: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
         return None;
     }
     let restarts = le(block, block.len() - 4, 4)?;
-    let end = block.len().checked_sub(4 + restarts * 4)?;
+    let end = block
+        .len()
+        .checked_sub(restarts.checked_mul(4)?.checked_add(4)?)?;
     let mut out = Vec::new();
     let mut pos = 0;
     let mut key: Vec<u8> = Vec::new();
     while pos < end {
-        let shared = varint(block, &mut pos)? as usize;
-        let unshared = varint(block, &mut pos)? as usize;
-        let vlen = varint(block, &mut pos)? as usize;
+        let shared = usize::try_from(varint(block, &mut pos)?).ok()?;
+        let unshared = usize::try_from(varint(block, &mut pos)?).ok()?;
+        let vlen = usize::try_from(varint(block, &mut pos)?).ok()?;
+        if shared > key.len() {
+            return None;
+        }
         key.truncate(shared);
-        key.extend_from_slice(block.get(pos..pos + unshared)?);
+        key.extend_from_slice(span(block, pos, unshared)?);
         pos += unshared;
-        out.push((key.clone(), block.get(pos..pos + vlen)?.to_vec()));
+        out.push((key.clone(), span(block, pos, vlen)?.to_vec()));
         pos += vlen;
     }
     Some(out)
@@ -195,7 +212,7 @@ fn log_entries(file: &[u8], keep: &dyn Fn(&[u8]) -> bool) -> Vec<(Vec<u8>, Entry
             let Some(klen) = varint(&rec, &mut p) else {
                 break;
             };
-            let Some(key) = rec.get(p..p + klen as usize) else {
+            let Some(key) = usize::try_from(klen).ok().and_then(|n| span(&rec, p, n)) else {
                 break;
             };
             p += klen as usize;
@@ -203,7 +220,7 @@ fn log_entries(file: &[u8], keep: &dyn Fn(&[u8]) -> bool) -> Vec<(Vec<u8>, Entry
                 let Some(vlen) = varint(&rec, &mut p) else {
                     break;
                 };
-                let Some(value) = rec.get(p..p + vlen as usize) else {
+                let Some(value) = usize::try_from(vlen).ok().and_then(|n| span(&rec, p, n)) else {
                     break;
                 };
                 p += vlen as usize;
@@ -397,6 +414,18 @@ pub mod tests {
             snappy_decompress(&[5, 0b0000_0001, 9]).is_none(),
             "an offset before the start"
         );
+    }
+
+    #[test]
+    fn broken_snappy_is_none_not_a_panic() {
+        // a length near u64::MAX, a copy longer than the length, a literal past the end
+        let huge = [
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x00,
+        ];
+        assert_eq!(snappy_decompress(&huge), None);
+        assert_eq!(snappy_decompress(&[3, 0x00, b'a', 0x01, 0x01]), None);
+        assert_eq!(snappy_decompress(&[3, 0xf0, 0xff, 0xff, 0xff, 0xff]), None);
+        assert_eq!(block_entries(&[0xff, 0xff, 0xff, 0x7f]), None);
     }
 
     #[test]

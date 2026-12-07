@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 
 pub struct Ctx {
     pub workspace: Option<String>,
+    /// The command changes something (sends, edits, invites...): chats and people must be
+    /// named exactly, not by a unique part of a name.
+    pub strict: bool,
 }
 
 pub struct Out {
@@ -104,12 +107,12 @@ pub fn find_chat(ctx: &Ctx, query: &str) -> Result<(Slack, ChatRef)> {
     for s in list {
         // a link names its workspace
         if let Some(h) = &host
-            && !s.api_base.ends_with(h.as_str())
+            && s.api_base.split_once("://").map(|(_, b)| b) != Some(h.as_str())
             && *h != format!("{}.slack.com", s.ws.domain)
         {
             continue;
         }
-        match s.resolve(query) {
+        match s.resolve(query, ctx.strict) {
             Ok(c) => found.push((s, c)),
             Err(e) => errors.push(e),
         }
@@ -123,7 +126,7 @@ pub fn find_chat(ctx: &Ctx, query: &str) -> Result<(Slack, ChatRef)> {
             let several: Vec<String> = errors
                 .iter()
                 .map(|e| e.to_string())
-                .filter(|e| e.contains("several"))
+                .filter(|e| e.contains("several") || e.contains("exactly"))
                 .collect();
             if several.is_empty() {
                 bail!("no chat \"{query}\" in {}", names.join(", "))
@@ -139,6 +142,23 @@ pub fn find_chat(ctx: &Ctx, query: &str) -> Result<(Slack, ChatRef)> {
                 .join("; ")
         ),
     }
+}
+
+/// `--thread`: a ts, or a message link (its thread, or the message itself). Anything else
+/// is an error, so a reply never lands in the channel by mistake.
+fn thread_arg(t: Option<&str>) -> Result<Option<String>> {
+    let Some(t) = t else { return Ok(None) };
+    if let Some(ts) = normalize_ts(t) {
+        return Ok(Some(ts));
+    }
+    let param = regex::Regex::new(r"[?&]thread_ts=(\d+\.\d+)").unwrap();
+    let link = regex::Regex::new(r"/archives/[CDG][A-Z0-9]+/p(\d{16})").unwrap();
+    param
+        .captures(t)
+        .map(|c| c[1].to_string())
+        .or_else(|| link.captures(t).and_then(|c| normalize_ts(&c[1])))
+        .map(Some)
+        .ok_or_else(|| anyhow!("--thread \"{t}\" is not a message ts or link"))
 }
 
 /// The one workspace a command acts in: -w, or the only one signed in.
@@ -439,11 +459,7 @@ pub struct ReadOpts {
 pub fn read(ctx: &Ctx, query: &str, o: &ReadOpts) -> Result<Out> {
     let since = o.since.as_deref().map(parse_since).transpose()?;
     let (s, chat) = find_chat(ctx, query)?;
-    let thread = o
-        .thread
-        .as_deref()
-        .and_then(normalize_ts)
-        .or(chat.thread_ts.clone());
+    let thread = thread_arg(o.thread.as_deref())?.or(chat.thread_ts.clone());
     let (messages, has_more) = s.history(
         &chat.conv.id,
         o.n.unwrap_or(20),
@@ -799,7 +815,7 @@ pub fn people(ctx: &Ctx, filter: &str) -> Result<Out> {
 
 pub fn profile(ctx: &Ctx, who: Option<&str>) -> Result<Out> {
     let s = single(ctx)?;
-    let u = s.resolve_user(who.unwrap_or("me"))?;
+    let u = s.resolve_user(who.unwrap_or("me"), false)?;
     let info = s.call("users.info", P::new().s("user", &u.id))?;
     let presence = s.call("users.getPresence", P::new().s("user", &u.id)).ok();
     let p = &info["user"]["profile"];
@@ -848,7 +864,7 @@ pub fn link(ctx: &Ctx, args: &[String]) -> Result<Out> {
 pub fn send(ctx: &Ctx, query: &str, words: &[String], thread: Option<&str>) -> Result<Out> {
     let text = text_arg(words)?;
     let (s, chat) = find_chat(ctx, query)?;
-    let thread = thread.and_then(normalize_ts).or(chat.thread_ts.clone());
+    let thread = thread_arg(thread)?.or(chat.thread_ts.clone());
     let r = s.call(
         "chat.postMessage",
         P::new()
@@ -934,10 +950,7 @@ pub fn send_file(
             .j("files", &json!(ids))
             .s("channel_id", &chat.conv.id)
             .o("initial_comment", message.map(|m| s.markup(m)))
-            .o(
-                "thread_ts",
-                thread.and_then(normalize_ts).or(chat.thread_ts.clone()),
-            ),
+            .o("thread_ts", thread_arg(thread)?.or(chat.thread_ts.clone())),
     )?;
     Out::new(
         json!({"workspace": s.team_name(), "chat": chat_json(&chat.conv), "files": r["files"]}),
@@ -1138,7 +1151,7 @@ pub fn schedule(
         &s,
         &chat,
         &text,
-        thread.and_then(normalize_ts).or(chat.thread_ts.clone()),
+        thread_arg(thread)?.or(chat.thread_ts.clone()),
         at,
     )?;
     Out::new(
@@ -1159,7 +1172,7 @@ pub fn draft(ctx: &Ctx, query: &str, words: &[String], thread: Option<&str>) -> 
         &s,
         &chat,
         &text,
-        thread.and_then(normalize_ts).or(chat.thread_ts.clone()),
+        thread_arg(thread)?.or(chat.thread_ts.clone()),
         0,
     )?;
     Out::new(
@@ -1272,7 +1285,10 @@ pub fn delete_draft(ctx: &Ctx, id: &str) -> Result<Out> {
 // ---- files ----
 
 fn unique_path(dir: &Path, name: &str) -> PathBuf {
-    let name = name.replace('/', "_");
+    let name = match name.replace(['/', '\\', '\0'], "_") {
+        n if n.is_empty() || n == "." || n == ".." => "file".to_string(),
+        n => n,
+    };
     let p = dir.join(&name);
     if !p.exists() {
         return p;
@@ -1648,7 +1664,7 @@ pub fn open(ctx: &Ctx, people: &[String], message: Option<&str>) -> Result<Out> 
     let s = single(ctx)?;
     let ids: Vec<String> = people
         .iter()
-        .map(|p| s.resolve_user(p).map(|u| u.id))
+        .map(|p| s.resolve_user(p, true).map(|u| u.id))
         .collect::<Result<_>>()?;
     let chat = s.open_dm(&ids)?;
     let mut text = format!("{}  {}\n", chat.conv.name, chat.conv.id);
@@ -1754,7 +1770,8 @@ pub fn channel(ctx: &Ctx, action: &str, args: &[String], private: bool) -> Resul
             (s, conv, "renamed", r["channel"].clone())
         }
         "topic" | "purpose" => {
-            need(1, "<chat> <text...>")?;
+            // "" clears it, on purpose only
+            need(2, "<chat> <text...> (\"\" clears it)")?;
             let (s, chat) = find_chat(ctx, &args[0])?;
             let text = args[1..].join(" ");
             let method = if action == "topic" {
@@ -1782,7 +1799,7 @@ pub fn channel(ctx: &Ctx, action: &str, args: &[String], private: bool) -> Resul
             let (s, chat) = find_chat(ctx, &args[0])?;
             let ids: Vec<String> = args[1..]
                 .iter()
-                .map(|p| s.resolve_user(p).map(|u| u.id))
+                .map(|p| s.resolve_user(p, true).map(|u| u.id))
                 .collect::<Result<_>>()?;
             if action == "invite" {
                 s.call(
