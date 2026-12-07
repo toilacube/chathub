@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.0 (2026-12-07)
+
 - The apps' GPU buffers are no longer copied on the CPU: Rune reads a linear
   ARGB8888 dmabuf (Telegram, Slack, Zalo, the web services) on its own GPU.
   With a GPU app redrawing its whole window every frame on a 2560×1440 monitor
