@@ -12,6 +12,10 @@
   skills and its MCP server are there, and buttons that install them and copy
   example commands. 0.2.0 had left it out.
 
+- The `.deb` installs on Ubuntu 22.04 too: CI builds it on 22.04 (0.2.0's,
+  built on 24.04, asked for glibc 2.39) and attaches it to each published
+  release with `SHA256SUMS`.
+
 ## 0.2.0 (2026-12-06)
 
 Chathub is now a Rust app: the UI in [Rune](https://github.com/anomalyco/rune),

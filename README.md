@@ -97,8 +97,9 @@ services).
 
 ## Install
 
-**Ubuntu 24.04 and later**: download `chathub_<version>_amd64.deb` from
-[Releases](https://github.com/toilacube/chathub/releases), then
+**Ubuntu 22.04 and later**: download `chathub_<version>_amd64.deb` from
+[Releases](https://github.com/toilacube/chathub/releases) (CI builds it on
+Ubuntu 22.04), then
 
 ```sh
 sudo apt install ./chathub_*_amd64.deb   # pulls in Chromium (snap), wl-clipboard, ...
