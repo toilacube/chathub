@@ -113,7 +113,7 @@ mod tests {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
-            for call in ["tr(\"", "trf(\""] {
+            for call in ["tr(", "trf("] {
                 let mut rest = text.as_str();
                 while let Some(i) = rest.find(call) {
                     // Not a call of some other `..tr(` function.
@@ -122,6 +122,11 @@ mod tests {
                     if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
                         continue;
                     }
+                    // A string, maybe on the next line (rustfmt puts a long one there).
+                    let Some(literal) = rest.trim_start().strip_prefix('"') else {
+                        continue;
+                    };
+                    rest = literal;
                     let mut s = String::new();
                     let mut chars = rest.chars();
                     while let Some(c) = chars.next() {

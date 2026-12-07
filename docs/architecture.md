@@ -45,12 +45,13 @@ clients of the compositor (socket chathub-rune-$USER)
 | `src/desktop.rs` | Notifications (`notify-send`) and links (`xdg-open`) |
 | `src/theme.rs` | The Omarchy accent color |
 | `src/appearance.rs` | The light or dark choice (System, Light, Dark) and the desktop's color scheme from the portal |
-| `src/busproxy.rs` | The apps' session bus: a proxy that answers and announces the portal's color scheme as Chathub chose it |
+| `src/busproxy.rs` | The apps' session bus: a proxy that answers and announces the portal's color scheme as Chathub chose it, and hears the apps' desktop notifications for the inbox |
 | `src/dbus.rs` | Just enough D-Bus for the two above: the wire format, authentication, fd passing, a blocking client |
 | `src/i18n.rs` | The Vietnamese catalog (`i18n/vi.json`) |
 | `src/status.rs` | Status lines for the services (starting, crashed, missing) |
 | `src/ini.rs` | The settings file |
-| `src/zalotools.rs` | Settings → Zalo CLI: finds and installs zalo-cli, its Claude Code skills and MCP server |
+| `src/clitools.rs` | Settings → Zalo CLI and Slack CLI: finds and installs zalo-cli / slack-cli, their Claude Code skills and MCP servers; asks slack-cli who it is signed in as |
+| `src/inbox/` | The inbox: the `Adapter` trait, one adapter per way of watching (`dbus.rs`, `zalo.rs`, `slack.rs`, the pages' notifications), history and reply through `Actions`, the feed file and `chathub --inbox` (`cli.rs`). See [inbox.md](inbox.md) |
 | `inject/` | Scripts added to every web page: `badge.js` (unread counts), `notify-shim.js` (notifications) |
 
 ## The compositor
@@ -66,12 +67,24 @@ of the services on screen (one, or two in split view) sit in their pane; the
 others are kept off screen and get no frame callbacks, so a hidden app does no
 drawing work.
 
-On each commit the client's buffer is copied into a Rune `NativeSurface` (shm
-directly, dmabuf through a mapped read with `DMA_BUF_IOCTL_SYNC`). Every 16 ms
-the thread sends the UI a `Scene`: the visible surfaces with their positions,
-and the caret of the focused text field. Rune has no GPU import of client
-buffers yet, so this copy is the main cost of a busy app (see
-[performance.md](performance.md)).
+On each commit the client's buffer goes to a Rune `NativeSurface`. A linear
+ARGB8888 dmabuf (what Telegram, Slack, Zalo and Chromium draw with the GPU)
+goes as it is (`push_dmabuf`): Rune imports it on its own GPU (it keeps the
+last 16 imports) and copies it there when it draws the frame. The commit
+applies only once the app's GPU has finished drawing the buffer (a Smithay
+blocker on its implicit fence), since Rune's Vulkan import does not wait for
+it. Chathub holds the `wl_buffer` while it is the surface's current buffer and
+until Rune has copied that frame, dropped it unread for a newer one, or failed
+to read it. Anything else is copied here on the CPU: shm directly,
+an XRGB dmabuf through a mapped read with `DMA_BUF_IOCTL_SYNC`. If Rune draws
+on another GPU than the render node the apps allocate on, or fails to read a
+buffer once, every buffer is copied on the CPU from then on
+(`CHATHUB_DMABUF_COPY=1` forces that). Chromium attaches no implicit fence to
+its buffers, so the same buffer is handed over again 50 ms after a commit
+either way. Every 16 ms the thread sends the UI a `Scene`: the visible
+surfaces with their positions, and the caret of the focused text field. The
+CPU copy of an shm app that redraws all the time is now the main cost of a
+busy app (see [performance.md](performance.md)).
 
 Input goes the other way over a calloop channel, in points from the content
 area's top-left: pointer motion and buttons, scroll, keys (as evdev keycodes,
@@ -186,3 +199,6 @@ becomes the compositor's selection, so the other apps can still paste it.
 `$XDG_RUNTIME_DIR/chathub-rune-$USER.control`, mode 0600, peer uid checked.
 One line per connection: `start|stop|state telegram|slack|zalo`, answered
 `ok[ text]` or `error text`. `chathub --start zalo` is the client.
+
+The inbox's feed and state sit beside it: `<socket>.inbox.jsonl` and
+`<socket>.inbox.json` ([inbox.md](inbox.md)).

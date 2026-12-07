@@ -7,7 +7,8 @@ bin/test ui input      # the release build, then the scenarios named
 ```
 
 CI (`.github/workflows/ci.yml`) builds and runs the unit tests on every pull
-request. The UI tests need a GPU, Chromium and foot, so they run locally.
+request; `.github/workflows/deb.yml` builds the `.deb` on Ubuntu 22.04 and
+checks it installs there. The UI tests need a GPU, Chromium and foot, so they run locally.
 
 ## Unit tests
 
@@ -41,10 +42,12 @@ Everything around Chathub is a stand-in:
 - **Settings, downloads, profiles**: in a temp directory;
   `CHATHUB_DESKTOP=log` logs notifications and links instead of showing them;
   D-Bus is disabled.
-- **Session bus** (`appearance` only): a private `dbus-daemon` in the temp
-  directory with `tests/ui/fake_portal.py` as xdg-desktop-portal's Settings,
-  and `tests/ui/fake_bus_app.py` in the Telegram stand-in's terminal, reading
-  the color scheme through Chathub's proxy as the real apps do.
+- **Session bus** (`appearance` and `inbox`): a private `dbus-daemon` in the
+  temp directory with `tests/ui/fake_portal.py` as xdg-desktop-portal's
+  Settings, and `tests/ui/fake_bus_app.py` in the Telegram stand-in's
+  terminal, reading the color scheme through Chathub's proxy as the real apps
+  do. `inbox` adds a notification server and an app that notifies through the
+  proxy (`tests/ui/fake_inbox.py`).
 
 After the run the harness checks the log, the saved settings, the files the
 stand-ins wrote, and that no process is left behind.
@@ -58,14 +61,28 @@ stand-ins wrote, and that no process is left behind.
 | `input` | Copy in an app → desktop clipboard; copy on the desktop → `Ctrl+Shift+V` in foot and `Ctrl+V` in a web page; Vietnamese from the input method into foot and into a web page (preedit, then commit); an app that copied restarts and its copy still pastes |
 | `ime-v1` | Vietnamese into an Electron 22 window over text-input v1, as Zalo gets it |
 | `zalo` | Settings → Zalo CLI: installs zalo-cli and zalo-mcp, links the skills into two Claude Code config dirs, adds the MCP server to both through a stand-in `claude`, copies the example commands to the fake clipboard. Chathub runs with a home of the test's own (a stand-in Zalo for Linux install in it) and a `PATH` without your zalo-cli and claude |
+| `slack` | Settings → Slack CLI: links `~/.local/bin/slack-cli` to the slack-cli Chathub came with (a stand-in bundle through `CHATHUB_SLACK_CLI`), links the `slack` skill into two Claude Code config dirs, adds `slack-cli mcp` to both, shows who the stand-in slack-cli says is signed in (made up, no real Slack is read), copies the example commands. Same throwaway home and `PATH` as `zalo` |
 | `appearance` | Settings → Appearance. System follows the fake portal from dark to light; Dark holds while the desktop flips twice; System again follows it. Checks Chathub's look, the test page's `prefers-color-scheme`, and what the desktop app on Chathub's bus hears (`SettingChanged` from the portal's name, `ReadOne`, `ReadAll`): the desktop's change, Chathub's dark, nothing of the two flips, the desktop again. Skipped without `dbus-daemon` or PyGObject (`python3-gi`) |
-| `perf` | CPU and memory per phase, startup times, frame times ([performance.md](performance.md)) |
+| `inbox` | The inbox on the private bus of `appearance`, with a notification server and a Telegram stand-in that notifies through Chathub's bus, and a stand-in `zalo-cli` (`tests/ui/fake_inbox.py`): keeps the page's notification, Telegram's and a Slack's desktop notifications (markup removed) and two Zalo messages from zalo-cli; leaves out a Slack outside Chathub (on the bus itself), Zalo's duplicate notification, Chromium's and Chathub's own; the desktop still gets all six. The unread count on the inbox button, the conversation list, Open in Messenger (the page's notification is clicked), `chathub --inbox` (text, `--json`, one service, `--status`), the feed is 0600, the Settings switch (turning Zalo off takes its messages out of the feed). A stand-in slack-cli that is not signed in: slack-cli is down with its reason and Slack stays with its desktop notifications; the same for a telegram-cli with no Telegram app set up. The other scenarios run with `CHATHUB_INBOX=web`, so they never watch your Zalo or Slack. Skipped without `dbus-daemon` or PyGObject |
+| `reply` | Conversations, history and replies with stand-ins of zalo-cli, slack-cli and telegram-cli (`tests/ui/fake_inbox.py`; nothing reaches a real Zalo, Slack or Telegram). Telegram: a group's message from `telegram-cli --json watch`, its history from `telegram-cli --json read -n 50 -- -1001234` (the `--` before a negative id), a reply through `telegram-cli send -- -1001234 -`. Checked: the history is read with `zalo-cli read g42 -n 50 --json` and `slack-cli -w dsAI --json read C42 -n 50`, and again after a reply; Slack picked while Zalo's (slow) history is on its way: Zalo's answer is dropped, not shown under Slack; a two-line reply (Vietnamese from the input method, Shift+Enter), left for Slack and back, then sent with Enter, reaches `zalo-cli send g42 -` on stdin whole; a Slack reply with the Send button through `slack-cli -w dsAI send C42 -`; a reply slack-cli refuses is reported with its reason and never reaches the stand-in's chat. The screenshots show the unread counts, the history merged with the watch's messages (each once), and the refused reply left in the field under `Not sent: error: not_in_channel` |
+| `gpu` | A Chromium app window as Telegram (`tests/ui/web/gpu.html`: left half red, right half blue, swapped on each click), so its frames come as linear ARGB8888 dmabufs, as Telegram's, Slack's and Zalo's do. Checks the log says Rune reads them itself, and the pixels near the top, middle and bottom of each half in three screenshots (before, after one click, after a second): right colours (no swapped channels), right place (no wrong stride or offset), and the frame after a change reaches the screen. With `CHATHUB_DMABUF_COPY=1` it checks the same pixels through the CPU copy. Skipped without Chromium |
+| `perf` | CPU and memory per phase, startup times, frame times ([performance.md](performance.md)). Its Telegram is a Chromium app window (`--app`, `tests/ui/web/animate.html`) that redraws a full-window canvas every frame, so the phase "GPU app" measures dmabuf frames as Telegram, Slack and Zalo send them. Needs Chromium, or `CHATHUB_PERF_GPU_APP="program args"` for another GPU app |
 
 ```sh
 cargo build --release
 python3 -I tests/ui/run.py smoke [--lang vi] [--keep]
-python3 -I tests/ui/run.py sleep fit input ime-v1 zalo appearance
+python3 -I tests/ui/run.py sleep fit input ime-v1 zalo slack appearance inbox reply gpu
+CHATHUB_DMABUF_COPY=1 python3 -I tests/ui/run.py gpu   # the CPU copy Chathub falls back to
 CHATHUB_TEST_SIZE=2048x1152 CHATHUB_TEST_SCALE=1.25 CHATHUB_PERF_FPS=60 python3 -I tests/ui/run.py perf
+```
+
+One test sends for real, to your own chats only (Zalo's My Documents,
+Slack's DM with yourself and Telegram's Saved Messages), through the real
+zalo-cli, slack-cli and telegram-cli. It needs Zalo running and Slack and
+telegram-cli signed in, so it runs only when asked for:
+
+```sh
+cargo test -- --ignored sends_to_my_own_chats
 ```
 
 `--keep` leaves the temp directory for a look. `CHATHUB_BIN` points the

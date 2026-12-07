@@ -21,11 +21,17 @@ from the legacy Qt app's.
 | `CHATHUB_WAYLAND_SOCKET` | `chathub-rune-$USER` | the compositor's socket; the control socket is `$XDG_RUNTIME_DIR/<it>.control`, the apps' session bus `$XDG_RUNTIME_DIR/<it>.bus`; snaps get `wayland-0-<it>` |
 | `CHATHUB_INSTANCE_ID` | `dev.chathub.Rune` | single-instance id |
 | `CHATHUB_RENDER_NODE` | `/dev/dri/renderD128` | GPU offered to the apps for dmabuf |
+| `CHATHUB_DMABUF_COPY=1` | off | copy the apps' GPU buffers on the CPU, as 0.4 and earlier did, instead of letting Rune read them on its GPU |
 | `CHATHUB_CLIPBOARD=off` | on | no clipboard bridge with the desktop |
 | `CHATHUB_WL_PASTE` / `CHATHUB_WL_COPY` | `wl-paste` / `wl-copy` | clipboard commands |
+| `CHATHUB_SLACK_CLI` | `/usr/lib/chathub/slack-cli` beside `/usr/bin/chathub` (the packages), else `slack-cli/` in a checkout | folder with the `slack-cli` program (or its `target/release/slack-cli`) and `skills/slack`, which Settings → Slack CLI installs |
 | `CHATHUB_HIBERNATE_MS` / `CHATHUB_HIBERNATE_CHECK_MS` | 15 min / 30 s | sleep timeout and how often it is checked |
 | `CHATHUB_DESKTOP=log` | off | log notifications and links instead of showing them; no tray |
 | `CHATHUB_DEBUG=1` | off | log commits, input, page logs and CDP traffic |
+| `CHATHUB_INBOX=web` | all adapters | the inbox watches only the pages' notifications: not the apps' desktop notifications, not zalo-cli, slack-cli or telegram-cli ([inbox.md](inbox.md)) |
+| `CHATHUB_ZALO_CLI` | `zalo-cli` on `PATH` or in `~/.local/bin` | the zalo-cli the inbox runs (a stand-in in tests) |
+| `CHATHUB_SLACK_CLI_BIN` | `slack-cli` on `PATH` or in `~/.local/bin` | the slack-cli the inbox runs (a stand-in in tests). Not `CHATHUB_SLACK_CLI`, which is the folder Settings → Slack CLI installs from |
+| `CHATHUB_TELEGRAM_CLI_BIN` | `telegram-cli` on `PATH` or in `~/.local/bin` | the telegram-cli the inbox runs (a stand-in in tests) |
 
 ## Where the desktop apps are found
 

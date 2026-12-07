@@ -21,7 +21,7 @@ env:
 
 jobs:
   deb:
-    name: Build the .deb on Ubuntu 22.04
+    name: .deb package
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     permissions:
@@ -45,11 +45,24 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-deb-ubuntu-22.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: cargo-deb-ubuntu-22.04-
+            slack-cli/target
+          key: deb-ubuntu-22.04-${{ hashFiles('Cargo.lock', 'slack-cli/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: deb-ubuntu-22.04-
 
       - name: Build
         run: bin/deb
+
+      # Chathub, and the slack-cli and skill its Settings install from.
+      - name: Contents
+        run: |
+          deb="$(ls target/deb/chathub_*.deb)"
+          dpkg-deb --contents "$deb" | tee contents.txt
+          for f in usr/bin/chathub usr/lib/chathub/slack-cli/slack-cli \
+                   usr/lib/chathub/slack-cli/skills/slack/SKILL.md; do
+            grep -q "\./$f\$" contents.txt || { echo "missing $f" >&2; exit 1; }
+          done
+          rm -rf unpacked && dpkg-deb --extract "$deb" unpacked
+          unpacked/usr/lib/chathub/slack-cli/slack-cli --version
 
       - name: Check it installs on Ubuntu 22.04
         run: |
@@ -67,6 +80,7 @@ jobs:
           name: chathub-deb
           path: target/deb/chathub_*.deb
           if-no-files-found: error
+          retention-days: 30
 
       - name: Attach to the release
         if: github.event_name == 'release'

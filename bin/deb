@@ -11,17 +11,23 @@ cd "$ROOT"
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
 arch="$(dpkg --print-architecture)"
 cargo build --release --locked
+# slack-cli, which Settings' Slack CLI card installs: a crate of its own.
+(cd slack-cli && cargo build --release --locked)
 
 stage="target/deb/chathub_${version}_${arch}"
-rm -rf "$stage"
+# Only this build's package in target/deb (CI restores older ones from its cache).
+rm -rf target/deb
 install -Dm755 target/release/chathub "$stage/usr/bin/chathub"
 strip "$stage/usr/bin/chathub"
+# Where Chathub looks for slack-cli and its skill (see src/clitools.rs).
+install -Dm755 slack-cli/target/release/slack-cli "$stage/usr/lib/chathub/slack-cli/slack-cli"
+install -Dm644 slack-cli/skills/slack/SKILL.md "$stage/usr/lib/chathub/slack-cli/skills/slack/SKILL.md"
 install -Dm644 pkgbuild/chathub.desktop "$stage/usr/share/applications/chathub.desktop"
 install -Dm644 pkgbuild/chathub.svg "$stage/usr/share/icons/hicolor/scalable/apps/chathub.svg"
 install -Dm644 LICENSE "$stage/usr/share/doc/chathub/copyright"
 
-# The newest glibc symbol the binary uses is the oldest libc6 it runs on.
-glibc="$(objdump -T "$stage/usr/bin/chathub" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1 | cut -d_ -f2)"
+# The newest glibc symbol the binaries use is the oldest libc6 they run on.
+glibc="$(objdump -T "$stage/usr/bin/chathub" "$stage/usr/lib/chathub/slack-cli/slack-cli" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1 | cut -d_ -f2)"
 [ -n "$glibc" ] || { echo "bin/deb: no GLIBC symbols in the binary" >&2; exit 1; }
 size="$(du -ks "$stage/usr" | cut -f1)"
 mkdir -p "$stage/DEBIAN"

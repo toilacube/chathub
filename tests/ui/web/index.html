@@ -56,7 +56,10 @@
     + ', dpr ' + devicePixelRatio + ', page height ' + document.scrollingElement.scrollHeight), 500));
   function notify() {
     const n = new Notification('Lan', { body: 'Tối nay đi ăn không?' });
-    n.onclick = () => log('notification clicked -> page opened the chat');
+    n.onclick = () => {
+      log('notification clicked -> page opened the chat');
+      console.info('chathub:log:notification clicked');
+    };
     log('new Notification("Lan")');
   }
 </script>
