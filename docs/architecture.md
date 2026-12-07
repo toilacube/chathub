@@ -69,9 +69,12 @@ drawing work.
 
 On each commit the client's buffer goes to a Rune `NativeSurface`. A linear
 ARGB8888 dmabuf (what Telegram, Slack, Zalo and Chromium draw with the GPU)
-goes as it is (`push_dmabuf`): Rune imports it once on its own GPU and copies
-it there when it draws the frame, and the `wl_buffer` goes back to the app
-only after that copy. Anything else is copied here on the CPU: shm directly,
+goes as it is (`push_dmabuf`): Rune imports it on its own GPU (it keeps the
+last 16 imports) and copies it there when it draws the frame. The commit
+applies only once the app's GPU has finished drawing the buffer (a Smithay
+blocker on its implicit fence), since Rune's Vulkan import does not wait for
+it. Chathub holds the `wl_buffer` until Rune has copied that frame, dropped it
+unread for a newer one, or failed to read it. Anything else is copied here on the CPU: shm directly,
 an XRGB dmabuf through a mapped read with `DMA_BUF_IOCTL_SYNC`. If Rune draws
 on another GPU than the render node the apps allocate on, or fails to read a
 buffer once, every buffer is copied on the CPU from then on

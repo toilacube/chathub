@@ -1028,7 +1028,7 @@ def run(name: str, lang: str, keep: bool) -> bool:
             print(f"ok: the GPU app's ARGB8888 dmabufs are {how}")
         if not copy:
             expect("[comp] Rune reads the apps' buffers on its GPU", "Rune reads the buffers itself")
-        if "could not read" in log or "; copying it" in log:
+        if "could not read" in log or "; copying it" in log or "another GPU" in log:
             ok = fail("Rune fell back to the CPU copy")
         # The pane (right of the sidebar, below nothing): its left half red and right half blue,
         # swapped by the click, back by the next. Points near the top, middle and bottom of each half
