@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- The gpu scenario's app (a Chromium app window as Telegram): left half red, right half blue,
+     swapped on each click, so a screenshot shows whether Chathub got the GPU buffer's pixels in
+     the right place and in the right colours, and the frame after a change too. -->
+<meta charset="utf-8">
+<title>GPU colours</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; cursor: default; }
+  body { display: flex; }
+  div { flex: 1; }
+  .red { background: #e01020; }
+  .blue { background: #2040c0; }
+</style>
+<body>
+  <div id="left" class="red"></div>
+  <div id="right" class="blue"></div>
+  <script>
+    document.addEventListener("pointerdown", () => {
+      for (const d of document.querySelectorAll("div")) {
+        d.className = d.className === "red" ? "blue" : "red";
+      }
+    });
+  </script>
+</body>

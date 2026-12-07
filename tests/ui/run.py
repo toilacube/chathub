@@ -29,6 +29,9 @@ Then checks the log, the saved settings, the screenshots, and that no process is
                                        Settings switch (needs dbus-daemon, python3-gi)
   python3 -I tests/ui/run.py reply     conversations, history and replies through stand-ins of
                                        zalo-cli and slack-cli (tests/ui/fake_inbox.py)
+  python3 -I tests/ui/run.py gpu       a Chromium app window as Telegram: its GPU buffers reach the
+                                       screen in the right colours and place, read by Rune itself
+                                       (CHATHUB_DMABUF_COPY=1: copied on the CPU instead)
   python3 -I tests/ui/run.py perf      CPU and memory per phase, startup times, frame times;
                                        CHATHUB_TEST_SIZE=WxH (logical), CHATHUB_TEST_SCALE,
                                        CHATHUB_PERF_FPS (2 by default; 60 for a monitor's pace).
@@ -341,7 +344,66 @@ PERF_WINDOWS = [
     ("desktop app printing non-stop (seq)", 19.0, 27.5),
     ("web service on screen, idle", 31.0, 40.0),
     ("split view (web + desktop app), idle", 43.0, 50.0),
+    ("GPU app on screen, drawing every frame", 54.0, 62.0),
 ]
+
+
+def gpu_app(tmp: Path, page: str) -> str | None:
+    """A Telegram stand-in that draws on the GPU: a Chromium of its own showing web/<page> as an
+    app window, which hands the compositor linear ARGB8888 dmabufs, as Telegram, Slack and Zalo
+    do. None without Chromium."""
+    browser = next(filter(None, map(shutil.which, ["chromium", "chromium-browser", "google-chrome"])), None)
+    if not browser:
+        return None
+    return (f"{browser} --ozone-platform=wayland --user-data-dir={tmp}/gpu-app --no-first-run "
+            f"--no-default-browser-check --password-store=basic --app={(HERE / 'web' / page).as_uri()}")
+
+
+def perf_gpu_app(tmp: Path) -> str | None:
+    """perf's Telegram stand-in: web/animate.html, which draws every frame.
+    CHATHUB_PERF_GPU_APP replaces it."""
+    return os.environ.get("CHATHUB_PERF_GPU_APP") or gpu_app(tmp, "animate.html")
+
+
+def png_pixels(path: Path):
+    """Reads an 8-bit RGB or RGBA PNG (as Rune writes them): returns (width, height, rgb(x, y))."""
+    import struct
+    import zlib
+    data = path.read_bytes()
+    pos, idat = 8, b""
+    while pos < len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + length]
+        if kind == b"IHDR":
+            w, h, depth, color = struct.unpack(">IIBB", body[:10])
+            assert depth == 8 and color in (2, 6), f"{path.name}: depth {depth}, color type {color}"
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + length
+    bpp = 3 if color == 2 else 4
+    raw, stride = zlib.decompress(idat), w * bpp
+    rows, prev = [], bytearray(stride)
+    for y in range(h):
+        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if f == 1:
+                line[i] = (line[i] + a) & 255
+            elif f == 2:
+                line[i] = (line[i] + b) & 255
+            elif f == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(line)
+        prev = line
+    return w, h, lambda x, y: tuple(rows[y][x * bpp:x * bpp + 3])
+# Where a service's pane starts at 1200 points wide (the sidebar's width), for the gpu scenario.
+GPU_PANE_LEFT = 64
 PERF_EVENTS = ["[comp] listening", "[chathub] telegram window", "[chathub] zalo window",
                "[chathub] messenger window", "[chathub] x window", "[chathub] messenger icon"]
 
@@ -362,8 +424,9 @@ def perf_report(sampler: Sampler, log: str, out: Path, size: str, scale: str, fp
             "peak_pss_mib": {g: round(v / 1024, 1) for g, v in peak.items()},
             "binary_bytes": os.path.getsize(BIN), "binary_stripped_bytes": stripped, "rune": stats}
     (out / "report.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
-    md = [f"Window {size} at scale {scale}, headless at {fps} frames a second; 3 web services on the local test page, Telegram and Zalo "
-          "stand-ins (foot), a Slack stand-in that keeps crashing.", "",
+    md = [f"Window {size} at scale {scale}, headless at {fps} frames a second; 3 web services on the local test page, a Zalo "
+          "stand-in (foot), a Telegram stand-in that draws every frame on the GPU (web/animate.html in a Chromium of its own), "
+          "a Slack stand-in that keeps crashing.", "",
           "| Phase | Chathub CPU | Chromium CPU | Apps CPU | Chathub PSS | Chromium PSS | Apps PSS |",
           "| --- | --- | --- | --- | --- | --- | --- |"]
     for name, w in rows:
@@ -543,6 +606,18 @@ def run(name: str, lang: str, keep: bool) -> bool:
         scale = os.environ.get("CHATHUB_TEST_SCALE", scale)
         fps = os.environ.get("CHATHUB_PERF_FPS", "2")
         env["RUNE_GPU_LOG"] = "1"  # the report names the GPU the numbers were taken on
+        app = perf_gpu_app(tmp)
+        if not app:
+            sys.exit("perf needs Chromium (or CHATHUB_PERF_GPU_APP) for its GPU app")
+        env["CHATHUB_APP_TELEGRAM"] = app
+    if name == "gpu":
+        app = gpu_app(tmp, "gpu.html")
+        if not app:
+            print("SKIP: no Chromium for the GPU app")
+            shutil.rmtree(tmp, ignore_errors=True)
+            return True
+        env["CHATHUB_APP_TELEGRAM"] = app
+        env["CHATHUB_DEBUG"] = "1"  # "[comp] surface N: dmabuf DrmFourcc(AR24) ..., read by Rune"
     args =[str(BIN), "--realtime", "--script", str(script), "--size", size, "--scale", scale,
             "--fps", fps, "--duration", "auto"]
     if name != "perf":
@@ -940,6 +1015,42 @@ def run(name: str, lang: str, keep: bool) -> bool:
             frame.rename(out / f"{m['name']}.png")
         else:
             ok = fail(f"no screenshot for mark {m['name']}")
+
+    if name == "gpu":
+        expect("[chathub] telegram window", "the GPU app mapped")
+        copy = os.environ.get("CHATHUB_DMABUF_COPY") == "1"
+        how = "copied" if copy else "read by Rune"
+        # "[comp] surface 2: dmabuf DrmFourcc(AR24) 1136x800, read by Rune"
+        if not any(line.startswith("[comp] surface ") and "dmabuf DrmFourcc(AR24)" in line and line.endswith(how)
+                   for line in log.splitlines()):
+            ok = fail(f"no ARGB8888 dmabuf {how} in the log")
+        else:
+            print(f"ok: the GPU app's ARGB8888 dmabufs are {how}")
+        if not copy:
+            expect("[comp] Rune reads the apps' buffers on its GPU", "Rune reads the buffers itself")
+        if "could not read" in log or "; copying it" in log or "another GPU" in log:
+            ok = fail("Rune fell back to the CPU copy")
+        # The pane (right of the sidebar, below nothing): its left half red and right half blue,
+        # swapped by the click, back by the next. Points near the top, middle and bottom of each half
+        # catch a wrong stride or offset as well as swapped colour channels.
+        red, blue = (0xe0, 0x10, 0x20), (0x20, 0x40, 0xc0)
+        for mark, left, right in [("01-gpu-app", red, blue), ("02-gpu-app-swapped", blue, red),
+                                  ("03-gpu-app-back", red, blue)]:
+            shot = out / f"{mark}.png"
+            if not shot.exists():
+                continue
+            w, h, rgb = png_pixels(shot)
+            x0, x1 = GPU_PANE_LEFT * w // 1200, w
+            wrong = []
+            for y in (h * 15 // 100, h // 2, h * 85 // 100):
+                for x, want in ((x0 + (x1 - x0) // 4, left), (x0 + (x1 - x0) * 3 // 4, right)):
+                    got = rgb(x, y)
+                    if any(abs(g - c) > 8 for g, c in zip(got, want)):
+                        wrong.append(f"({x},{y}) {got} not {want}")
+            if wrong:
+                ok = fail(f"{mark}: " + "; ".join(wrong))
+            else:
+                print(f"ok: {mark} shows the GPU app's colours in place")
     for f in out.glob("frame_*.png"):
         f.unlink()
     if keep:
