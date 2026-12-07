@@ -2,14 +2,6 @@
 
 ## Unreleased
 
-## 0.3.0 (2026-12-07)
-
-- Settings → Appearance: System, Light or Dark, and it may differ from the
-  desktop. The choice reaches the web pages (`prefers-color-scheme`) and
-  Telegram, Slack, Zalo and Chromium (a session bus proxy that gives them
-  Chathub's color scheme), all live. System follows the desktop's portal as it
-  changes. An old `lightMode=true` reads as Light.
-
 - Inbox, step 1 (spike): new messages from every service in one list (the
   inbox button in the sidebar) and in `chathub --inbox [--watch] [--json]`.
   Each service is watched by an adapter: the pages' notifications for
@@ -18,6 +10,14 @@
   runs.
   Settings → Services → Inbox turns a service off in it. Read only for now;
   [docs/inbox.md](docs/inbox.md) describes the adapters and how to add one.
+
+## 0.3.0 (2026-12-07)
+
+- Settings → Appearance: System, Light or Dark, and it may differ from the
+  desktop. The choice reaches the web pages (`prefers-color-scheme`) and
+  Telegram, Slack, Zalo and Chromium (a session bus proxy that gives them
+  Chathub's color scheme), all live. System follows the desktop's portal as it
+  changes. An old `lightMode=true` reads as Light.
 
 - Settings → Zalo CLI, as in the Qt app: whether zalo-cli, its Claude Code
   skills and its MCP server are there, and buttons that install them and copy
