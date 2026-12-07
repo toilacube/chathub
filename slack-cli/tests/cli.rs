@@ -139,16 +139,29 @@ fn answer(method: &str, p: &[(String, String)]) -> Value {
                 })
                 .collect();
             let start: usize = get("cursor").and_then(|c| c.parse().ok()).unwrap_or(0);
-            let page: Vec<Value> = all.iter().skip(start).take(200).cloned().collect();
-            let more = start + page.len() < all.len();
+            let slice: Vec<Value> = all.iter().skip(start).take(200).cloned().collect();
+            let next = start + slice.len();
+            let more = next < all.len();
+            // like Slack, every page starts with the parent
+            let mut page = slice;
+            if start > 0 {
+                page.insert(0, all[0].clone());
+            }
             ok(json!({"messages": page, "has_more": more,
-                "response_metadata": {"next_cursor": if more { (start + page.len()).to_string() } else { String::new() }}}))
+                "response_metadata": {"next_cursor": if more { next.to_string() } else { String::new() }}}))
         }
-        // a file shared from elsewhere: its link is not on Slack
-        "files.info" => ok(
-            json!({"file": {"id": "F0REMOTE", "name": "x.pdf", "is_external": true,
-            "url_private": "https://files.example.net/x.pdf"}}),
-        ),
+        // files shared from elsewhere: their links are not on Slack, however they look
+        "files.info" => {
+            let url = match get("file") {
+                Some("F0BSLASH") => "https://files.example.net\\.slack.com/x.pdf",
+                Some("F0USERINFO") => "https://files.slack.com@files.example.net/x.pdf",
+                _ => "https://files.example.net/x.pdf",
+            };
+            ok(
+                json!({"file": {"id": get("file"), "name": "x.pdf", "is_external": true,
+                "url_private": url}}),
+            )
+        }
         "chat.postMessage" => ok(json!({"ts": "1795000000.000200", "channel": get("channel")})),
         "chat.update"
         | "chat.delete"
@@ -568,6 +581,29 @@ fn long_threads_show_and_edit_their_latest_replies() {
         env.calls("chat.update")[0].get("ts"),
         Some("1790014940.000100")
     );
+
+    // the whole thread: every reply once, the parent once though each page repeats it
+    for args in [["--all", ""], ["--since", "3000d"]] {
+        let mut a = vec!["read", "general", "--thread", "1790000000.000100", args[0]];
+        if !args[1].is_empty() {
+            a.push(args[1]);
+        }
+        let (code, out, err) = env.run(&a);
+        assert_eq!(code, 0, "{a:?}: {err}");
+        assert_eq!(out.matches(": reply 0").count(), 1, "{out}");
+        assert_eq!(out.matches(": reply ").count(), 251, "{a:?}");
+    }
+
+    // a --thread link to another chat is refused
+    let (code, _, err) = env.run(&[
+        "send",
+        "#general",
+        "hi",
+        "--thread",
+        "https://testteam.slack.com/archives/C0AAAA02/p1790000060000100",
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("not in #general"), "{err}");
 }
 
 #[test]
@@ -575,8 +611,10 @@ fn the_session_never_goes_to_a_file_host_outside_slack() {
     let env = setup("download");
     let dir = env.tmp.join("dl");
     std::fs::create_dir_all(&dir).unwrap();
-    let (code, _, err) = env.run(&["download", "F0REMOTE", "-o", dir.to_str().unwrap()]);
-    assert_eq!(code, 1);
-    assert!(err.contains("not on Slack"), "{err}");
+    for id in ["F0REMOTE", "F0BSLASH", "F0USERINFO"] {
+        let (code, _, err) = env.run(&["download", id, "-o", dir.to_str().unwrap()]);
+        assert_eq!(code, 1, "{id}");
+        assert!(err.contains("not on Slack"), "{id}: {err}");
+    }
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 }

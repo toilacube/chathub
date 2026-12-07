@@ -259,20 +259,21 @@ impl Slack {
     /// A private file (url_private[_download]) with this session. The session only goes
     /// to Slack: a file shared from elsewhere (a "remote" file) can point anywhere.
     pub fn download(&self, url: &str) -> Result<Vec<u8>> {
-        let host = url
-            .strip_prefix("https://")
-            .and_then(|r| r.split(['/', '?', '#']).next())
-            .unwrap_or("");
-        let to_slack = is_slack_host(host)
-            || (url.starts_with(&format!("{}/", self.api_base)) && is_loopback(&self.api_base));
+        let req = self.agent.get(url);
+        // the host as the HTTP client itself reads the URL ("\" is a "/" to it, for one)
+        let to_slack = req.request_url().is_ok_and(|u| {
+            (u.scheme() == "https" && is_slack_host(u.host()))
+                || (is_loopback(&self.api_base)
+                    && u.port().is_some_and(|p| {
+                        format!("{}://{}:{p}", u.scheme(), u.host()) == self.api_base
+                    }))
+        });
         if !to_slack {
             bail!(
                 "not downloading {url}: it is not on Slack, and the Slack session is sent only to Slack; open the link in a browser"
             );
         }
-        let resp = self
-            .agent
-            .get(url)
+        let resp = req
             .set("cookie", &self.ws.cookie)
             .set("authorization", &format!("Bearer {}", self.ws.token))
             .set("user-agent", UA)
@@ -1015,13 +1016,16 @@ impl Slack {
                 .unwrap_or(0.0)
         };
         msgs.sort_by(|a, b| key(a).total_cmp(&key(b)));
+        // a thread's parent may come again on every page
+        let mut seen = std::collections::HashSet::new();
+        msgs.retain(|m| seen.insert(m["ts"].as_str().unwrap_or("").to_string()));
         match thread {
             None if msgs.len() > want => {
                 msgs.drain(..msgs.len() - want);
                 has_more = true;
             }
-            // the parent, then the last `want` replies
-            Some(t) if msgs.len() > want + 1 => {
+            // the parent, then the last `want` replies (want is usize::MAX for --all/--since)
+            Some(t) if msgs.len() > want.saturating_add(1) => {
                 let parent = msgs.iter().position(|m| m["ts"].as_str() == Some(t));
                 let keep_from = msgs.len() - want;
                 let mut kept: Vec<Value> = parent

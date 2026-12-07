@@ -145,11 +145,24 @@ pub fn find_chat(ctx: &Ctx, query: &str) -> Result<(Slack, ChatRef)> {
 }
 
 /// `--thread`: a ts, or a message link (its thread, or the message itself). Anything else
-/// is an error, so a reply never lands in the channel by mistake.
-fn thread_arg(t: Option<&str>) -> Result<Option<String>> {
-    let Some(t) = t else { return Ok(None) };
+/// is an error, so a reply never lands in the channel by mistake, and so is a link to another
+/// chat. Without it, the thread of the chat's own link, if any.
+fn thread_arg(t: Option<&str>, chat: &ChatRef) -> Result<Option<String>> {
+    let Some(t) = t else {
+        return Ok(chat.thread_ts.clone());
+    };
     if let Some(ts) = normalize_ts(t) {
         return Ok(Some(ts));
+    }
+    let chan = regex::Regex::new(r"/archives/([CDG][A-Z0-9]+)").unwrap();
+    if let Some(c) = chan.captures(t)
+        && c[1] != chat.conv.id
+    {
+        bail!(
+            "--thread \"{t}\" is a message in {}, not in {}",
+            &c[1],
+            chat.conv.name
+        );
     }
     let param = regex::Regex::new(r"[?&]thread_ts=(\d+\.\d+)").unwrap();
     let link = regex::Regex::new(r"/archives/[CDG][A-Z0-9]+/p(\d{16})").unwrap();
@@ -459,7 +472,7 @@ pub struct ReadOpts {
 pub fn read(ctx: &Ctx, query: &str, o: &ReadOpts) -> Result<Out> {
     let since = o.since.as_deref().map(parse_since).transpose()?;
     let (s, chat) = find_chat(ctx, query)?;
-    let thread = thread_arg(o.thread.as_deref())?.or(chat.thread_ts.clone());
+    let thread = thread_arg(o.thread.as_deref(), &chat)?;
     let (messages, has_more) = s.history(
         &chat.conv.id,
         o.n.unwrap_or(20),
@@ -864,7 +877,7 @@ pub fn link(ctx: &Ctx, args: &[String]) -> Result<Out> {
 pub fn send(ctx: &Ctx, query: &str, words: &[String], thread: Option<&str>) -> Result<Out> {
     let text = text_arg(words)?;
     let (s, chat) = find_chat(ctx, query)?;
-    let thread = thread_arg(thread)?.or(chat.thread_ts.clone());
+    let thread = thread_arg(thread, &chat)?;
     let r = s.call(
         "chat.postMessage",
         P::new()
@@ -950,7 +963,7 @@ pub fn send_file(
             .j("files", &json!(ids))
             .s("channel_id", &chat.conv.id)
             .o("initial_comment", message.map(|m| s.markup(m)))
-            .o("thread_ts", thread_arg(thread)?.or(chat.thread_ts.clone())),
+            .o("thread_ts", thread_arg(thread, &chat)?),
     )?;
     Out::new(
         json!({"workspace": s.team_name(), "chat": chat_json(&chat.conv), "files": r["files"]}),
@@ -1147,13 +1160,7 @@ pub fn schedule(
     }
     let text = text_arg(words)?;
     let (s, chat) = find_chat(ctx, query)?;
-    let d = create_draft(
-        &s,
-        &chat,
-        &text,
-        thread_arg(thread)?.or(chat.thread_ts.clone()),
-        at,
-    )?;
+    let d = create_draft(&s, &chat, &text, thread_arg(thread, &chat)?, at)?;
     Out::new(
         json!({"workspace": s.team_name(), "chat": chat_json(&chat.conv), "id": d["id"], "at": at}),
         format!(
@@ -1168,13 +1175,7 @@ pub fn schedule(
 pub fn draft(ctx: &Ctx, query: &str, words: &[String], thread: Option<&str>) -> Result<Out> {
     let text = text_arg(words)?;
     let (s, chat) = find_chat(ctx, query)?;
-    let d = create_draft(
-        &s,
-        &chat,
-        &text,
-        thread_arg(thread)?.or(chat.thread_ts.clone()),
-        0,
-    )?;
+    let d = create_draft(&s, &chat, &text, thread_arg(thread, &chat)?, 0)?;
     Out::new(
         json!({"workspace": s.team_name(), "chat": chat_json(&chat.conv), "id": d["id"]}),
         format!(
@@ -1722,13 +1723,24 @@ pub fn channel(ctx: &Ctx, action: &str, args: &[String], private: bool) -> Resul
                     .iter()
                     .filter(|c| fold(c["name"].as_str().unwrap_or("")) == f)
                     .collect();
+                let mut partial = false;
                 if hits.is_empty() {
+                    partial = true;
                     hits = all
                         .iter()
                         .filter(|c| fold(c["name"].as_str().unwrap_or("")).contains(&f))
                         .collect();
                 }
                 match hits.len() {
+                    // joining is acting: the whole name, as for sending
+                    _ if partial && !hits.is_empty() => bail!(
+                        "no public channel is called exactly \"{q}\"; did you mean {}?",
+                        hits.iter()
+                            .take(8)
+                            .map(|c| format!("#{}", c["name"].as_str().unwrap_or("")))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
                     1 => hits[0]["id"].as_str().unwrap_or("").to_string(),
                     0 => bail!("no public channel \"{q}\""),
                     _ => bail!(

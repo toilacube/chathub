@@ -26,8 +26,7 @@ struct Tool {
     params: &'static [Param],
 }
 
-const CHAT: &str =
-    "#channel, @person, a name (accents optional), \"me\" (own DM), an id, or a message link";
+const CHAT: &str = "#channel, @person, a name (accents optional), \"me\" (own DM), an id, or a message link; tools that send or change something need the whole name or the id (find it with chats or people)";
 const TS: &str = "message ts like 1790000000.000100, or \"last\" (your newest message there); leave out when chat is a message link";
 const TEXT: &str = "message text; @Name of someone in the workspace becomes a mention";
 const WHEN: &str = "30m, 2h, 1d, 14:30, \"tomorrow 9:00\" or \"2026-11-10 08:00\"";

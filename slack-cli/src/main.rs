@@ -16,8 +16,9 @@ use clap::{Parser, Subcommand};
 use cmd::{Ctx, Out, ReadOpts};
 
 const AFTER: &str = "\
-<chat> is #channel, @person, a person's or channel's name (accents optional, any unique part),
-a group's members, \"me\" (your own DM), a channel id, or a Slack message link.
+<chat> is #channel, @person, a person's or channel's name (accents optional), a group's
+members, \"me\" (your own DM), a channel id, or a Slack message link. Reading also takes any
+unique part of a name; commands that send or change something need the whole name.
 <message> is <chat> <ts>, or a message link; \"last\" as the ts is your newest message there.
 In sent text, @Name of someone in the workspace becomes a mention; \"-\" reads the text from stdin.
 Times: 30m, 2h, 1d, 14:30, \"tomorrow 9:00\", \"2026-11-10 08:00\".";

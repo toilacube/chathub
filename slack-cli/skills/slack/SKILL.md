@@ -50,11 +50,14 @@ slack-cli api <method> [key=value...]     # any Web API method as the user; prin
   user is in several.
 - `--json` for machine-readable output; prefer it when processing. Text output
   is local time (UTC+7); JSON `time` is UTC ISO, `ts` is Slack's message id.
-- `<chat>`: `#channel`, `@person`, any unique part of a channel or person's
-  name (accents optional), a group DM's member names, `me` (the user's own DM,
-  their notes-to-self), a channel/DM id (`C…`, `D…`, `G…`), or a message link.
-  An exact name wins over partial matches; when several match, the error lists
-  them with ids; use the id.
+- `<chat>`: `#channel`, `@person`, a channel or person's name (accents
+  optional), a group DM's member names, `me` (the user's own DM, their
+  notes-to-self), a channel/DM id (`C…`, `D…`, `G…`), or a message link.
+  Reading commands also take any unique part of a name. Commands that send or
+  change something (send, reply, edit, react, dm, channel ...) need the whole
+  name, `@handle` or id: a partial name fails with "did you mean ..." and the
+  candidates. Find the exact chat with `slack-cli chats <part>` (or the person
+  with `people <part>`) and use its id.
 - `<message>`: `<chat> <ts>` or a message link. `last` as the ts means the
   user's own newest message in that chat.
 - Messages show `(N replies, --thread <ts>)` when they have a thread; read it

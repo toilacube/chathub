@@ -66,9 +66,11 @@ slack-cli mcp                           # an MCP server on stdio
 
 - `-w <workspace>` (name, domain or id) picks a workspace; `--json` prints the
   raw result of any command.
-- `<chat>`: `#channel`, `@person`, any unique part of a channel or person's
-  name (accents optional), a group DM's members, `me` (your own DM), an id
-  (`C…`, `D…`, `G…`), or a message link.
+- `<chat>`: `#channel`, `@person`, a channel or person's name (accents
+  optional), a group DM's members, `me` (your own DM), an id (`C…`, `D…`,
+  `G…`), or a message link. Reading also takes any unique part of a name;
+  commands that send or change something need the whole name, `@handle` or
+  id, so a message for "lan" never lands in `#plan-q4`.
 - `<message>`: `<chat> <ts>`, or a message link. `last` as the ts is your
   newest message there: `slack-cli edit '#general' last 'typo fixed'`.
 - Times: `30m`, `2h`, `1d`, `14:30`, `"tomorrow 9:00"`, `"2026-11-10 08:00"`.
