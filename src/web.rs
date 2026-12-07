@@ -147,6 +147,8 @@ pub enum Event {
     Notify {
         service: String,
         session: String,
+        /// The page's load (notify-shim.js): `index` counts within it.
+        page: String,
         index: u64,
         title: String,
         body: String,
@@ -176,7 +178,11 @@ pub enum Event {
 pub enum Request {
     Reload(String),
     Zoom(String, f64),
-    ClickNotification { session: String, index: u64 },
+    ClickNotification {
+        session: String,
+        page: String,
+        index: u64,
+    },
 }
 
 pub struct Config {
@@ -472,9 +478,15 @@ impl Browser {
                     );
                 }
             }
-            Request::ClickNotification { session, index } => {
+            Request::ClickNotification {
+                session,
+                page,
+                index,
+            } => {
+                let page = serde_json::to_string(&page).unwrap_or_default();
                 let js = format!(
-                    "(() => {{ const n = (window.__chathubNotes || [])[{index}]; \
+                    "(() => {{ if (window.__chathubPage !== {page}) return 'gone'; \
+                     const n = (window.__chathubNotes || [])[{index}]; \
                      if (!n) return 'gone'; window.focus(); \
                      const e = new Event('click'); n.dispatchEvent(e); \
                      if (typeof n.onclick === 'function') n.onclick(e); return 'clicked'; }})()"
@@ -860,6 +872,7 @@ fn read_loop(mut r: BufReader<PipeReader>, wire: Wire, shared: Arc<Mutex<Shared>
                     emit(Event::Notify {
                         service,
                         session: session.clone(),
+                        page: n["page"].as_str().unwrap_or_default().to_string(),
                         index: n["index"].as_u64().unwrap_or(0),
                         title: n["title"].as_str().unwrap_or_default().to_string(),
                         body: n["body"].as_str().unwrap_or_default().to_string(),

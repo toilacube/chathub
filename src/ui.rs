@@ -110,6 +110,12 @@ lucide!(
     r#"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/>"#
 );
 
+lucide!(
+    INBOX,
+    "chathub-inbox",
+    r#"<polyline points="22 12 16 12 14 15 10 15 8 12 2 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+
 pub fn view(s: &Hub, _cx: &mut Cx<Hub>) -> El {
     let p = palette(!s.dark(), &s.accent);
     let mut root = el().w_full().h_full().fill(p.window).child(
@@ -125,6 +131,7 @@ pub fn view(s: &Hub, _cx: &mut Cx<Hub>) -> El {
     match s.overlay {
         Overlay::Settings => root = root.child(settings(s, &p)),
         Overlay::Help => root = root.child(help(&p)),
+        Overlay::Inbox => root = root.child(inbox(s, &p)),
         Overlay::None => {}
     }
     root
@@ -162,10 +169,39 @@ fn sidebar(s: &Hub, p: &Palette) -> El {
     } else {
         tr("Do not disturb (Ctrl+Shift+D)")
     };
+    let unseen = s.inbox.as_ref().map_or(0, |i| i.unseen);
+    let mut inbox_tool = tool(
+        p,
+        "tool-inbox",
+        &INBOX,
+        s.overlay == Overlay::Inbox,
+        tr("Inbox: new messages from every service"),
+        |s: &mut Hub| s.toggle_inbox(),
+    );
+    if unseen > 0 {
+        let n = if unseen > 99 {
+            "99+".to_string()
+        } else {
+            unseen.to_string()
+        };
+        inbox_tool = inbox_tool.child(
+            el().key("inbox-badge")
+                .absolute(24.0, -2.0)
+                .h(16.0)
+                .min_w(16.0)
+                .px(4.0)
+                .radius(8.0)
+                .center()
+                .fill(p.accent)
+                .outline(2.0, 0.0, p.sidebar)
+                .child(text(n).font(type_::LABEL).color(p.on_accent)),
+        );
+    }
     let tools = col()
         .key("tools")
         .gap(4.0)
         .center()
+        .child(inbox_tool)
         .child(tool(
             p,
             "tool-split",
@@ -743,8 +779,8 @@ fn appearance_row(p: &Palette, chosen: Choice) -> El {
         )
 }
 
-/// The services table's columns after the name: On, Notifications, Sound, Sleep, Zoom.
-const COLUMNS: [f32; 5] = [56.0, 92.0, 76.0, 76.0, 116.0];
+/// The services table's columns after the name: On, Notifications, Inbox, Sound, Sleep, Zoom.
+const COLUMNS: [f32; 6] = [56.0, 92.0, 64.0, 64.0, 64.0, 116.0];
 
 fn cell(w: f32, child: Option<El>) -> El {
     let c = el().w(w).center();
@@ -788,6 +824,7 @@ fn settings(s: &Hub, p: &Palette) -> El {
     let heads = [
         tr("On"),
         tr("Notifications"),
+        tr("Inbox"),
         tr("Sound"),
         tr("Sleep"),
         tr("Zoom"),
@@ -867,6 +904,16 @@ fn settings(s: &Hub, p: &Palette) -> El {
                     COLUMNS[2],
                     only_on(switch(
                         p,
+                        format!("set-{id}-inbox"),
+                        named("Inbox"),
+                        svc.inbox,
+                        move |s: &mut Hub, v| s.set_inbox(r, v),
+                    )),
+                ))
+                .child(cell(
+                    COLUMNS[3],
+                    only_on(switch(
+                        p,
                         format!("set-{id}-sound"),
                         named("Sound"),
                         svc.sound,
@@ -874,7 +921,7 @@ fn settings(s: &Hub, p: &Palette) -> El {
                     )),
                 ))
                 .child(cell(
-                    COLUMNS[3],
+                    COLUMNS[4],
                     only_on(switch(
                         p,
                         format!("set-{id}-sleep"),
@@ -887,7 +934,7 @@ fn settings(s: &Hub, p: &Palette) -> El {
                     )),
                 ))
                 .child(cell(
-                    COLUMNS[4],
+                    COLUMNS[5],
                     if on && !svc.spec.native {
                         Some(zoom_control(p, r, svc.zoom))
                     } else {
@@ -1140,6 +1187,131 @@ fn zoom_control(p: &Palette, r: usize, zoom: f64) -> El {
         .child(step(format!("{id}-in"), "+", |z| {
             crate::shortcuts::zoom_step(z, crate::shortcuts::Action::ZoomIn)
         }))
+}
+
+/// The messages the inbox shows at most; `chathub --inbox` reads them all.
+const INBOX_ROWS: usize = 60;
+
+/// How each adapter is named in the inbox.
+fn adapter_label(name: &str) -> String {
+    match name {
+        "web-notify" => tr("page notifications"),
+        "desktop-notify" => tr("desktop notifications"),
+        other => other.to_string(),
+    }
+}
+
+fn clip(s: &str, max: usize) -> String {
+    let one_line = s.replace('\n', " ");
+    if one_line.chars().count() <= max {
+        one_line
+    } else {
+        one_line.chars().take(max).collect::<String>() + "…"
+    }
+}
+
+fn inbox(s: &Hub, p: &Palette) -> El {
+    let Some(ib) = &s.inbox else {
+        return overlay_frame(p, "inbox", tr("Inbox"), 520.0, el());
+    };
+    let name_of = |id: &str| {
+        s.model
+            .services()
+            .iter()
+            .find(|x| x.spec.id == id)
+            .map_or(id.to_string(), |x| x.spec.name.to_string())
+    };
+    // Which way each service is watched now: "Zalo: zalo-cli · Telegram, Slack: desktop
+    // notifications"; an adapter that is down says why.
+    let watched: Vec<String> = ib
+        .adapters()
+        .into_iter()
+        .filter_map(|(name, up, detail, owned)| {
+            if !owned.is_empty() {
+                let names: Vec<String> = owned.iter().map(|id| name_of(id)).collect();
+                Some(format!("{}: {}", names.join(", "), adapter_label(name)))
+            } else if !up && !detail.is_empty() {
+                Some(format!("{} ({})", adapter_label(name), clip(&detail, 60)))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let summary = text(watched.join(" · "))
+        .font(CAPTION)
+        .color(p.text_dim)
+        .wrap();
+    let rows: Vec<El> = ib
+        .recent(INBOX_ROWS)
+        .enumerate()
+        .map(|(i, m)| {
+            let svc = s.model.services().iter().find(|x| x.spec.id == m.service);
+            let tile = match svc {
+                Some(svc) => service_tile(s, p, svc),
+                None => el().size(30.0, 30.0),
+            };
+            let (_, _, _, h, mi) = crate::inbox::local(m.at_ms);
+            let who = if m.outgoing {
+                Some(tr("You"))
+            } else {
+                m.sender.clone().filter(|w| *w != m.chat.name)
+            };
+            let head = match who {
+                Some(w) => format!("{} · {w}", m.chat.name),
+                None => m.chat.name.clone(),
+            };
+            let msg = m.clone();
+            row()
+                .key(format!("inbox-{i}"))
+                .w_full()
+                .px(12.0)
+                .py(8.0)
+                .gap(12.0)
+                .radius(10.0)
+                .hover_fill(p.surface_active)
+                .role("button")
+                .label(format!("{}: {head}", name_of(&m.service)))
+                .on_press(move |s: &mut Hub| s.open_message(&msg))
+                .child(tile)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(2.0)
+                        .child(text(clip(&head, 70)).font(ROW_TITLE).color(p.text))
+                        .child(
+                            text(clip(&m.text, 160))
+                                .font(CAPTION)
+                                .color(if m.outgoing { p.text_dim } else { p.text })
+                                .wrap(),
+                        ),
+                )
+                .child(
+                    text(format!("{h:02}:{mi:02}"))
+                        .font(CAPTION)
+                        .color(p.text_dim),
+                )
+        })
+        .collect();
+    let list = if rows.is_empty() {
+        col().w_full().py(24.0).center().child(
+            text(tr(
+                "No messages yet. New messages from every service show up here.",
+            ))
+            .font(type_::BODY)
+            .color(p.text_dim),
+        )
+    } else {
+        col()
+            .key("inbox-list")
+            .w_full()
+            .max_h((s.size.1 as f32 - 180.0).max(200.0))
+            .scroll(ScrollSpec::default())
+            .gap(2.0)
+            .children(rows)
+    };
+    let body = col().w_full().gap(12.0).child(summary).child(list);
+    let w = 640f32.min(s.size.0 as f32 - 32.0);
+    overlay_frame(p, "inbox", tr("Inbox"), w, body)
 }
 
 fn help(p: &Palette) -> El {

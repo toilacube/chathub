@@ -18,11 +18,15 @@ Then checks the log, the saved settings, the screenshots, and that no process is
   python3 -I tests/ui/run.py ime-v1    input method into Electron 22 (Zalo's text-input v1)
   python3 -I tests/ui/run.py zalo      Settings' Zalo CLI card installs zalo-cli, the skills and
                                        the MCP server into a home of the test's own
-  python3 -I tests/ui/run.py slack     the same for Settings' Slack CLI card and the slack-cli
+  python3 -I tests/ui/run.py slack    the same for Settings' Slack CLI card and the slack-cli
                                        Chathub came with (a stand-in)
   python3 -I tests/ui/run.py appearance  System / Light / Dark: Chathub, the web pages and a
                                        desktop app on a private bus with a fake portal whose
                                        color scheme flips mid-run (needs dbus-daemon, python3-gi)
+  python3 -I tests/ui/run.py inbox     the inbox: a page notification, an app's notifications on
+                                       Chathub's bus and a stand-in zalo-cli (tests/ui/fake_inbox.py),
+                                       the inbox panel, opening a message, chathub --inbox, the
+                                       Settings switch (needs dbus-daemon, python3-gi)
   python3 -I tests/ui/run.py perf      CPU and memory per phase, startup times, frame times;
                                        CHATHUB_TEST_SIZE=WxH (logical), CHATHUB_TEST_SCALE,
                                        CHATHUB_PERF_FPS (2 by default; 60 for a monitor's pace).
@@ -424,6 +428,8 @@ def run(name: str, lang: str, keep: bool) -> bool:
             "CHATHUB_WEB_MESSENGER": page + "#Messenger",
             "CHATHUB_WEB_WHATSAPP": page + "#WhatsApp",
             "CHATHUB_WEB_X": page + "#X",
+            # The inbox watches only the pages: never the session bus or the user's own Zalo.
+            "CHATHUB_INBOX": "web",
         }
     )
     # Snap Chromium (Ubuntu's) cannot start without a session bus. Only for a machine with no
@@ -448,6 +454,32 @@ def run(name: str, lang: str, keep: bool) -> bool:
         env["CHATHUB_HIBERNATE_CHECK_MS"] = "500"
     if name == "input":
         env["CHATHUB_DEBUG"] = "1"  # the page's log lines ("[web] messenger: field ...")
+    desktop = []
+    if name == "inbox":
+        env["CHATHUB_DEBUG"] = "1"  # "[web] messenger: notification clicked"
+        del env["CHATHUB_INBOX"]
+        got = private_desktop(tmp, env)
+        if isinstance(got, str):
+            print(f"SKIP: {got}")
+            shutil.rmtree(tmp, ignore_errors=True)
+            return True
+        desktop, _ = got
+        fake = f"{sys.executable} -I {HERE / 'fake_inbox.py'}"
+        notifyd = subprocess.Popen([*fake.split(), "notifyd", str(tmp)], env=env,
+                                   stdout=open(tmp / "notifyd.log", "wb"), stderr=subprocess.STDOUT)
+        desktop.insert(0, notifyd)
+        for _ in range(100):
+            if (tmp / "notifyd-ready").exists():
+                break
+            time.sleep(0.05)
+        # The Telegram stand-in sends the apps' notifications through Chathub's bus.
+        env["CHATHUB_APP_TELEGRAM"] = (
+            f'{tmp}/bin/fake-telegram -T "Telegram (2)" {fake} app {tmp} {env["DBUS_SESSION_BUS_ADDRESS"]}'
+        )
+        w = tmp / "bin" / "fake-zalo-cli"
+        w.write_text(f'#!/bin/sh\nexec {fake} zalo-cli {tmp} "$@"\n')
+        w.chmod(0o755)
+        env["CHATHUB_ZALO_CLI"] = str(w)
     if name == "ime-v1":
         # Zalo's text field: an Electron 22 window (the runtime zalo-linux ships, without Zalo).
         electron = os.environ.get("CHATHUB_TEST_ELECTRON22") or str(
@@ -467,7 +499,6 @@ def run(name: str, lang: str, keep: bool) -> bool:
             print(f"SKIP: {why}: the scenario needs a PATH without the real tools")
             shutil.rmtree(tmp, ignore_errors=True)
             return True
-    desktop = []
     if name == "appearance":
         got = private_desktop(tmp, env)
         if isinstance(got, str):
@@ -523,6 +554,15 @@ def run(name: str, lang: str, keep: bool) -> bool:
         for at, sig in [(8.0, signal.SIGUSR2), (15.5, signal.SIGUSR1), (16.5, signal.SIGUSR2)]:
             time.sleep(max(0.0, start + at - time.time()))
             portal.send_signal(sig)
+    inbox_cli = {}
+    if name == "inbox":
+        # chathub --inbox from another process while Chathub runs.
+        time.sleep(max(0.0, start + 16.5 - time.time()))
+        for key, extra in [("text", []), ("json", ["--json"]), ("status", ["--status"]),
+                           ("zalo", ["zalo"])]:
+            r = subprocess.run([str(BIN), "--inbox", *extra], env=env, capture_output=True, timeout=30)
+            inbox_cli[key] = (r.returncode, r.stdout.decode(), r.stderr.decode())
+            print(f"[ui] chathub --inbox {' '.join(extra)} -> {r.returncode}\n{r.stdout.decode()}", end="")
     try:
         proc.wait(timeout=240)
     except subprocess.TimeoutExpired:
@@ -729,6 +769,89 @@ def run(name: str, lang: str, keep: bool) -> bool:
             ok = fail(f"the example commands did not reach the clipboard: {copies}")
         else:
             print("ok: example commands copied to the desktop clipboard")
+
+    # The inbox's feed and status sit beside the control socket; read, then removed.
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir())
+    socket = env["CHATHUB_WAYLAND_SOCKET"]
+    feed_file = runtime / f"{socket}.inbox.jsonl"
+    feed = [json.loads(l) for l in feed_file.read_text().splitlines()] if feed_file.exists() else []
+    if feed_file.exists() and feed_file.stat().st_mode & 0o777 != 0o600:
+        ok = fail(f"the inbox feed is not private: {oct(feed_file.stat().st_mode)}")
+    for f in (feed_file, runtime / f"{socket}.inbox.json"):
+        f.unlink(missing_ok=True)
+    if name == "smoke":
+        got = [(m["service"], m["adapter"], m["chat"], m["text"]) for m in feed]
+        if got != [("messenger", "web-notify", "Lan", "Tối nay đi ăn không?")]:
+            ok = fail(f"the page's notification is not the one inbox message: {got}")
+        else:
+            print("ok: the page's notification reached the inbox")
+    if name == "inbox":
+        # The feed as `chathub --inbox --json` printed it while Chathub ran, before the Settings
+        # switch turned Zalo off.
+        rc, text, _ = inbox_cli.get("json", (None, "", ""))
+        running = [json.loads(l) for l in text.splitlines()] if rc == 0 else []
+        got = sorted((m["service"], m["adapter"], m["chat"], m["sender"] or "", m["text"], m["outgoing"])
+                     for m in running)
+        want = sorted([
+            ("zalo", "zalo-cli", "Gia đình", "Hà", "Tối nay về ăn cơm nhé", False),
+            ("zalo", "zalo-cli", "Gia đình", "", "Dạ", True),
+            ("telegram", "desktop-notify", "Nhóm Dev", "", "Bình: deploy xong & chạy rồi", False),
+            ("slack", "desktop-notify", "#dev", "", "Slack inside Chathub", False),
+            ("messenger", "web-notify", "Lan", "", "Tối nay đi ăn không?", False),
+        ])
+        if got != want:
+            ok = fail("the inbox did not keep exactly the expected messages:\n  "
+                      + "\n  ".join(map(str, got)))
+        else:
+            print("ok: inbox kept Zalo (zalo-cli), Telegram (its notification through Chathub's bus, markup "
+                  "gone), a Slack inside Chathub and the page's notification; left out a Slack outside "
+                  "Chathub, Zalo's duplicate, Chromium's and Chathub's own")
+        shown = (tmp / "desktop-notifications").read_text().splitlines() \
+            if (tmp / "desktop-notifications").exists() else []
+        if len(shown) != 6:
+            ok = fail(f"the desktop did not get all six notifications: {shown}")
+        else:
+            print("ok: the desktop still got every notification (the proxy only listens)")
+        expect("[inbox] zalo-cli up", "zalo-cli adapter up")
+        expect("[inbox] desktop-notify up", "desktop-notify adapter up")
+        expect("[inbox] web-notify up", "web-notify adapter up")
+        expect("[web] messenger: notification clicked", "opening the message clicked the page's notification")
+        calls = (tmp / "inbox-calls").read_text() if (tmp / "inbox-calls").exists() else ""
+        if "zalo-cli watch --json ZALO_AUTOSTART=0" not in calls:
+            ok = fail(f"zalo-cli was not run as watch --json with ZALO_AUTOSTART=0: {calls!r}")
+        else:
+            print("ok: zalo-cli runs as watch --json and never starts Zalo")
+        rc, text, _ = inbox_cli.get("text", (None, "", ""))
+        lines = text.splitlines()
+        if rc != 0 or len(lines) != 5 or not any("zalo      Gia đình · Hà: Tối nay về ăn cơm nhé" in l for l in lines) \
+                or not any("Gia đình · me: Dạ" in l for l in lines):
+            ok = fail(f"chathub --inbox printed: {inbox_cli.get('text')}")
+        else:
+            print("ok: chathub --inbox lists the five messages")
+        # Zalo turned off in Settings: its messages left the feed, the others stayed.
+        if [m["key"] for m in feed] != [m["key"] for m in running if m["service"] != "zalo"]:
+            ok = fail(f"turning Zalo off did not leave the others only: {[m['key'] for m in feed]}")
+        else:
+            print("ok: turning Zalo off in Settings took its messages out of the feed")
+        rc, text, _ = inbox_cli.get("zalo", (None, "", ""))
+        if rc != 0 or len(text.splitlines()) != 2:
+            ok = fail(f"chathub --inbox zalo printed: {inbox_cli.get('zalo')}")
+        else:
+            print("ok: chathub --inbox zalo shows only Zalo")
+        rc, text, _ = inbox_cli.get("status", (None, "", ""))
+        status = {l.split()[0]: l for l in text.splitlines() if l.strip()}
+        if rc != 0 or "watches: zalo" not in status.get("zalo-cli", "") \
+                or "watches: slack, telegram" not in status.get("desktop-notify", "") \
+                or "watches: messenger, whatsapp, x" not in status.get("web-notify", ""):
+            ok = fail(f"chathub --inbox --status printed: {inbox_cli.get('status')}")
+        else:
+            print("ok: chathub --inbox --status: zalo-cli has Zalo, desktop-notify Slack and Telegram")
+        ini = configparser.ConfigParser(interpolation=None)
+        ini.read_string(settings)
+        if ini.get("zalo", "inbox", fallback=None) != "false":
+            ok = fail(f"the Inbox switch in Settings did not save zalo inbox=false:\n{settings}")
+        else:
+            print("ok: the Inbox switch in Settings saved zalo inbox=false")
 
     if name == "perf":
         sampler.thread.join(timeout=5)

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Inbox, step 1 (spike): new messages from every service in one list (the
+  inbox button in the sidebar) and in `chathub --inbox [--watch] [--json]`.
+  Each service is watched by an adapter: the pages' notifications for
+  Messenger, WhatsApp and X; the desktop notifications Telegram, Slack and
+  Zalo send through Chathub's bus proxy; `zalo-cli watch` for Zalo when Zalo
+  runs.
+  Settings → Services → Inbox turns a service off in it. Read only for now;
+  [docs/inbox.md](docs/inbox.md) describes the adapters and how to add one.
+
 ## 0.3.0 (2026-12-07)
 
 - Settings → Appearance: System, Light or Dark, and it may differ from the
