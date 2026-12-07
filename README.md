@@ -29,8 +29,8 @@ How the pieces fit: [docs/architecture.md](docs/architecture.md).
 - Unread badges on the sidebar, in the window title and in the tray.
 - Inbox: new messages from every app in one place, by conversation, and
   `chathub --inbox [--watch] [--json]` for the terminal and Claude Code.
-  Zalo (zalo-cli) and Slack (slack-cli) chats show their history and take
-  replies. [docs/inbox.md](docs/inbox.md).
+  Zalo (zalo-cli), Slack (slack-cli) and Telegram (telegram-cli) chats show
+  their history and take replies. [docs/inbox.md](docs/inbox.md).
 - Split view with a draggable divider (`Ctrl+\`).
 - Vietnamese and other fcitx5 input methods in every app and page
   (text-input v3, and v1 for Zalo's Electron 22).
@@ -45,6 +45,8 @@ How the pieces fit: [docs/architecture.md](docs/architecture.md).
   the Zalo in Chathub, set up from Settings.
 - [slack-cli](#slack-cli): Slack from the terminal, a terminal UI and an MCP
   server, signed in through the Slack app in Chathub.
+- [telegram-cli](#telegram-cli): Telegram from the terminal through TDLib, a
+  Telegram session of its own.
 
 ## zalo-cli
 
@@ -90,6 +92,23 @@ slack-cli unread                 # what is unread, mentions first
 slack-cli read '#general' --since 1d
 slack-cli reply '<message link>' 'ok, em xem'
 slack-cli tui
+```
+
+## telegram-cli
+
+[`telegram-cli/`](telegram-cli/README.md) is Telegram from the terminal, as
+you, through [TDLib](https://core.telegram.org/tdlib): list chats, read one,
+watch every new message, send a text. It signs in as a Telegram session of its
+own (it shows under Telegram's Settings → Devices), with an `api_id` from
+<https://my.telegram.org>. The inbox uses it for Telegram's history and
+replies. Chathub's packages do not bring it yet:
+
+```sh
+telegram-cli/bin/build-tdlib     # TDLib's libtdjson.so into ~/.local/lib
+telegram-cli/bin/install         # ~/.local/bin/telegram-cli
+telegram-cli setup --api-id <id> --api-hash -
+telegram-cli login
+telegram-cli read me -n 10       # Saved Messages
 ```
 
 ## Supported

@@ -1,0 +1,23 @@
+[package]
+name = "telegram-cli"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Telegram from the terminal, signed in as you, through TDLib: list chats, read, watch and send"
+license = "MIT"
+repository = "https://github.com/toilacube/chathub"
+
+# Its own workspace, as slack-cli: Chathub's root Cargo.toml is a workspace of its own too.
+[workspace]
+
+[[bin]]
+name = "telegram-cli"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+libloading = "0.8"
+libc = "0.2"
+chrono = "0.4"

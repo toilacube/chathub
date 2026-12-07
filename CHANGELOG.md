@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Inbox, step 3: Telegram through a new `telegram-cli` (TDLib, a Telegram
+  session of its own with your `api_id`; [telegram-cli/README.md](telegram-cli/README.md)).
+  The inbox's `telegram-cli` adapter sees every Telegram message with its chat
+  id, reads a chat's last 50 messages and replies from the inbox. Without
+  telegram-cli set up Telegram keeps its desktop notifications.
+
 - Inbox, step 2: conversations, history and replies. The inbox lists one row
   per chat with its unread count; a chat shows its messages, read back from
   the service where its adapter can (the last 50), and has a reply field

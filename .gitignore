@@ -1,5 +1,6 @@
 /target/
 /slack-cli/target/
+/telegram-cli/target/
 /tests/ui/shots/
 /pkgbuild/pkg/
 /pkgbuild/src/

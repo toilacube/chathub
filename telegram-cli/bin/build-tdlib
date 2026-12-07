@@ -1,0 +1,36 @@
+#!/bin/sh
+# Build TDLib's JSON library (libtdjson.so) from Telegram's sources into ~/.local/lib, no sudo.
+# Needs git, cmake, a C++ compiler, gperf, OpenSSL and zlib headers. Takes a few minutes on
+# many cores; TDLib's biggest files need about 4 GB of memory each while they compile.
+#   TDLIB_COMMIT  the commit to build (default: the one telegram-cli was tested with)
+#   TDLIB_JOBS    parallel compile jobs (default: the cores, at most one per 4 GB of memory)
+set -eu
+COMMIT="${TDLIB_COMMIT:-d18edaa2992e9caf2968d44b5fb8bec52ebd1e66}" # TDLib 1.8.71
+SRC="${XDG_CACHE_HOME:-$HOME/.cache}/telegram-cli/td"
+LIB="$HOME/.local/lib"
+
+for t in git cmake gperf c++; do
+  command -v "$t" >/dev/null 2>&1 || { echo "build-tdlib needs $t" >&2; exit 1; }
+done
+
+if [ ! -d "$SRC/.git" ]; then
+  mkdir -p "$(dirname "$SRC")"
+  git clone -q https://github.com/tdlib/td.git "$SRC"
+fi
+git -C "$SRC" fetch -q origin
+git -C "$SRC" checkout -q "$COMMIT"
+
+mem_gb=$(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)
+jobs="${TDLIB_JOBS:-$(nproc)}"
+[ -n "${TDLIB_JOBS:-}" ] || [ "$jobs" -le $((mem_gb / 4 + 1)) ] || jobs=$((mem_gb / 4 + 1))
+
+mkdir -p "$SRC/build"
+cd "$SRC/build"
+cmake -DCMAKE_BUILD_TYPE=Release -DTD_ENABLE_LTO=OFF .. >/dev/null
+cmake --build . --target tdjson -j "$jobs"
+
+mkdir -p "$LIB"
+version=$(ls libtdjson.so.* | head -n 1)
+install -m 755 "$version" "$LIB/$version"
+ln -sfn "$version" "$LIB/libtdjson.so"
+echo "installed $LIB/$version"

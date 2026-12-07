@@ -3,11 +3,12 @@
 New messages from every service in one place: the inbox button in the
 sidebar, and `chathub --inbox` in a terminal. The inbox lists conversations,
 shows a conversation's messages, and replies to it where the service's
-adapter can send (Zalo through zalo-cli, Slack through slack-cli).
+adapter can send (Zalo through zalo-cli, Slack through slack-cli, Telegram
+through telegram-cli).
 
 ![The inbox: the conversations on the left, a Zalo chat's history read back by zalo-cli and a reply being written on the right](inbox.png)
 
-<sub>From the headless `reply` UI test, with stand-ins of zalo-cli and slack-cli.</sub>
+<sub>From the headless `reply` UI test, with stand-ins of zalo-cli, slack-cli and telegram-cli.</sub>
 
 ## Using it
 
@@ -15,7 +16,7 @@ adapter can send (Zalo through zalo-cli, Slack through slack-cli).
   service, the chat, its last message, and how many came in since it was
   last opened.
 - Picking one shows its messages on the right. Where the adapter can read
-  back (zalo-cli, slack-cli) Chathub reads the chat's last 50 messages, and
+  back (zalo-cli, slack-cli, telegram-cli) Chathub reads the chat's last 50 messages, and
   adds what comes in while it is open. Elsewhere it shows what the
   notifications said.
 - **Open in &lt;service&gt;** shows the service; for a page notification
@@ -56,8 +57,8 @@ pub trait Actions: Send + Sync {
 For each service the inbox keeps the messages of one adapter only: the one
 that is up and has the highest priority. So the same message never shows
 twice, and when a better adapter goes down (Zalo is closed, so zalo-cli
-exits; slack-cli is not signed in) its service falls back on its own to the
-next one (the desktop notifications).
+exits; slack-cli or telegram-cli is not signed in) its service falls back on
+its own to the next one (the desktop notifications).
 
 | Adapter | Services | Priority | How | Gets | History, reply |
 | --- | --- | --- | --- | --- | --- |
@@ -65,13 +66,24 @@ next one (the desktop notifications).
 | `desktop-notify` | Telegram, Slack, Zalo | 10 | The apps' desktop notifications, heard by Chathub's session bus proxy (`src/busproxy.rs`) | Title, a preview. Nothing while the app does not notify (its window has focus, the chat is muted) | no |
 | `zalo-cli` | Zalo | 50 | `zalo-cli watch --json`, with `ZALO_AUTOSTART=0` so it never starts Zalo | Every message, with chat id and sender, including your own from the phone | `zalo-cli read <id> -n 50 --json`, `zalo-cli send <id> -` |
 | `slack-cli` | Slack | 50 | `slack-cli --json watch`: Slack's real-time feed for every workspace you are signed in to, as you | Every message, with channel id and sender, muted channels and your own from other devices | `slack-cli -w <workspace> --json read <channel> -n 50`, `slack-cli -w <workspace> send <channel> -` |
+| `telegram-cli` | Telegram | 50 | `telegram-cli --json watch`: TDLib, as a Telegram session of its own ([telegram-cli/README.md](../telegram-cli/README.md)) | Every message, with chat id and sender, muted chats and your own from other devices | `telegram-cli --json read -n 50 -- <id>`, `telegram-cli send -- <id> -` |
 
 A reply goes on stdin (`send <chat> -`), so it keeps its lines and nothing in
-it can read as an option. zalo-cli and slack-cli are looked up in `PATH`,
-then in `~/.local/bin` (where Settings → Zalo CLI and Slack CLI put them), so
-a Chathub started from the app launcher finds them too. A Slack chat id is
-`<workspace>/<channel id>`. A thread reply shows in its channel marked `↳`;
-a reply from the inbox goes to the channel, not to a thread.
+it can read as an option. zalo-cli, slack-cli and telegram-cli are looked up
+in `PATH`, then in `~/.local/bin` (where Settings → Zalo CLI and Slack CLI put
+them, and `telegram-cli/bin/install`), so a Chathub started from the app
+launcher finds them too. A Slack chat id is `<workspace>/<channel id>`. A
+thread reply shows in its channel marked `↳`; a reply from the inbox goes to
+the channel, not to a thread. A Telegram chat id is TDLib's: a group's starts
+with `-`, hence the `--` before it.
+
+telegram-cli needs TDLib and a sign-in, once:
+
+```sh
+telegram-cli/bin/build-tdlib && telegram-cli/bin/install
+telegram-cli setup --api-id <id> --api-hash -   # from https://my.telegram.org
+telegram-cli login                              # phone, the code Telegram sends
+```
 
 `desktop-notify` does not stop the apps' notifications. The apps Chathub
 hosts reach the session bus through its proxy
@@ -91,8 +103,8 @@ else changes:
 
 1. Add `src/inbox/<name>.rs` with a struct that implements `Adapter`.
    `covers()` lists the service ids; `caps()` says honestly what it gets.
-2. If it reads a helper process line by line (as `zalo-cli` and `slack-cli`
-   do), use `Watcher::start`: it restarts the process with a growing delay,
+2. If it reads a helper process line by line (as `zalo-cli`, `slack-cli` and
+   `telegram-cli` do), use `Watcher::start`: it restarts the process with a growing delay,
    reports up after the process has run 3 s and down with the last line of
    its stderr, and stops it when Chathub quits or dies.
 3. Build each `Message` with a `key` that is unique for the adapter
@@ -109,7 +121,6 @@ Next:
 
 | Service | Adapter | Would add |
 | --- | --- | --- |
-| Telegram | TDLib with your own api_id (a second session, shown in Telegram's device list) | Every message with ids; history; reply |
 | Messenger, WhatsApp, X | Read the page's DOM | Whole messages instead of previews |
 
 ## The feed
@@ -143,8 +154,9 @@ desktop notifications.
 
 ## Limits
 
-- Telegram has no adapter of its own yet: a preview from its desktop
-  notifications, and no history or reply.
+- Telegram's history and replies need telegram-cli set up (above); without it
+  Telegram shows a preview from its desktop notifications. Chathub's packages
+  do not bring telegram-cli or TDLib yet.
 - Messenger, WhatsApp and X: a preview from the page's notifications; reply
   in the page (Open in opens the chat).
 - Desktop notifications give nothing while the app has focus or the chat is

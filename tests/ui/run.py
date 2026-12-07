@@ -487,13 +487,19 @@ def run(name: str, lang: str, keep: bool) -> bool:
         w.write_text(f'#!/bin/sh\nexec {fake} slack-out {tmp} "$@"\n')
         w.chmod(0o755)
         env["CHATHUB_SLACK_CLI_BIN"] = str(w)
+        # A telegram-cli with no app set up: Telegram stays with its desktop notifications.
+        w = tmp / "bin" / "fake-telegram-cli"
+        w.write_text(f'#!/bin/sh\nexec {fake} telegram-out {tmp} "$@"\n')
+        w.chmod(0o755)
+        env["CHATHUB_TELEGRAM_CLI_BIN"] = str(w)
     if name == "reply":
-        # Conversations, history and replies through stand-ins of zalo-cli and slack-cli; no
-        # session bus, so desktop-notify is down.
+        # Conversations, history and replies through stand-ins of zalo-cli, slack-cli and
+        # telegram-cli; no session bus, so desktop-notify is down.
         del env["CHATHUB_INBOX"]
         env["CHATHUB_DEBUG"] = "1"
         fake = f"{sys.executable} -I {HERE / 'fake_inbox.py'}"
-        for tool, var in [("zalo-cli", "CHATHUB_ZALO_CLI"), ("slack-cli", "CHATHUB_SLACK_CLI_BIN")]:
+        for tool, var in [("zalo-cli", "CHATHUB_ZALO_CLI"), ("slack-cli", "CHATHUB_SLACK_CLI_BIN"),
+                          ("telegram-cli", "CHATHUB_TELEGRAM_CLI_BIN")]:
             w = tmp / "bin" / f"fake-{tool}"
             w.write_text(f'#!/bin/sh\nexec {fake} {tool} {tmp} "$@"\n')
             w.chmod(0o755)
@@ -861,11 +867,12 @@ def run(name: str, lang: str, keep: bool) -> bool:
         if rc != 0 or "watches: zalo" not in status.get("zalo-cli", "") \
                 or "watches: slack, telegram" not in status.get("desktop-notify", "") \
                 or "watches: messenger, whatsapp, x" not in status.get("web-notify", "") \
-                or "not signed in to Slack" not in status.get("slack-cli", ""):
+                or "not signed in to Slack" not in status.get("slack-cli", "") \
+                or "no Telegram app set up" not in status.get("telegram-cli", ""):
             ok = fail(f"chathub --inbox --status printed: {inbox_cli.get('status')}")
         else:
             print("ok: chathub --inbox --status: zalo-cli has Zalo, desktop-notify Slack and Telegram "
-                  "(slack-cli is down: not signed in)")
+                  "(slack-cli is down: not signed in; telegram-cli is down: no app set up)")
         ini = configparser.ConfigParser(interpolation=None)
         ini.read_string(settings)
         if ini.get("zalo", "inbox", fallback=None) != "false":
@@ -875,19 +882,24 @@ def run(name: str, lang: str, keep: bool) -> bool:
     if name == "reply":
         expect("[inbox] zalo-cli up", "zalo-cli adapter up")
         expect("[inbox] slack-cli up", "slack-cli adapter up")
+        expect("[inbox] telegram-cli up", "telegram-cli adapter up")
         calls = (tmp / "inbox-calls").read_text().splitlines() if (tmp / "inbox-calls").exists() else []
         zenv = "ZALO_AUTOSTART=0 ZALO_CHATHUB=0"
+        tg_read = "telegram-cli --json read -n 50 -- -1001234"
         want_calls = [f"zalo-cli watch --json {zenv}", "slack-cli --json watch",
+                      "telegram-cli --json watch",
                       f"zalo-cli read g42 -n 50 --json {zenv}", f"zalo-cli send g42 - {zenv}",
-                      "slack-cli -w dsAI --json read C42 -n 50", "slack-cli -w dsAI send C42 -"]
+                      "slack-cli -w dsAI --json read C42 -n 50", "slack-cli -w dsAI send C42 -",
+                      tg_read, "telegram-cli send -- -1001234 -"]
         missing = [c for c in want_calls if c not in calls]
         if missing:
-            ok = fail(f"zalo-cli / slack-cli were not run as expected; missing {missing} in {calls}")
+            ok = fail(f"zalo-cli / slack-cli / telegram-cli were not run as expected; missing {missing} in {calls}")
         else:
-            print("ok: history read with `zalo-cli read g42 -n 50 --json` and `slack-cli -w dsAI --json "
-                  "read C42 -n 50`, replies sent with `send <chat> -` (Zalo never started)")
+            print("ok: history read with `zalo-cli read g42 -n 50 --json`, `slack-cli -w dsAI --json "
+                  "read C42 -n 50` and `telegram-cli --json read -n 50 -- -1001234` (a group's id "
+                  "starts with -), replies sent with `send <chat> -` (Zalo never started)")
         rereads = (calls.count(f"zalo-cli read g42 -n 50 --json {zenv}"),
-                   calls.count("slack-cli -w dsAI --json read C42 -n 50"))
+                   calls.count("slack-cli -w dsAI --json read C42 -n 50"), calls.count(tg_read))
         if min(rereads) < 2:
             ok = fail(f"the history was not read again after a reply went: {rereads}")
         else:
@@ -895,7 +907,8 @@ def run(name: str, lang: str, keep: bool) -> bool:
         sent_file = tmp / "sent"
         sent = [json.loads(l) for l in sent_file.read_text().splitlines()] if sent_file.exists() else []
         got = [(s["service"], s["chat"], s["text"]) for s in sent]
-        want = [("zalo", "g42", "Dạ, con về liền\n7h nhe"), ("slack", "C42", "ok, deploy roi")]
+        want = [("zalo", "g42", "Dạ, con về liền\n7h nhe"), ("slack", "C42", "ok, deploy roi"),
+                ("telegram", "-1001234", "8h tối nhé")]
         if got != want:
             ok = fail(f"the stand-ins did not get exactly the replies typed: {got}")
         else:
