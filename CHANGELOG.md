@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.5.1 (2026-12-08)
+
+- Links in Messenger and X open in the browser again instead of in a window
+  that covered the chat. Messenger's link shim (`l.messenger.com/l.php?u=…`)
+  and Facebook's `flx/warn` page are seen through and the link they carry is
+  opened; a popup that leaves its service goes to the browser and closes;
+  facebook.com is no longer one of Messenger's hosts, so Facebook posts and
+  reels shared in a chat open in the browser too.
+
 ## 0.5.0 (2026-12-07)
 
 - The apps' GPU buffers are no longer copied on the CPU: Rune reads a linear
