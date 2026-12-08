@@ -1,8 +1,10 @@
 # Chathub
 
-![Chathub in split view: Telegram beside Zalo, unread badges on the sidebar](docs/screenshot.png)
+![Chathub showing the Slack desktop app, with unread badges for each service on the sidebar](docs/screenshot-slack.png)
 
-<sub>From the headless UI test: the desktop apps here are stand-in terminals.</sub>
+![Chathub showing WhatsApp on the web](docs/screenshot-whatsapp.png)
+
+<sub>The people, chats and messages in these screenshots are made up.</sub>
 
 The real Telegram, Slack and Zalo desktop apps, with Messenger, WhatsApp and X
 on the web, in one window. For Linux on Wayland.
