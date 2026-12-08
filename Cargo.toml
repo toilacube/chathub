@@ -1,6 +1,6 @@
 [package]
 name = "chathub"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 publish = false
 description = "Telegram, Slack and Zalo desktop apps with Messenger, WhatsApp and X in one window: a Rune UI with a Smithay compositor inside"
