@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- The zoom scenario's app (a Chromium app window as Telegram): four quadrants in four colours;
+     a click turns the quadrant under it green, so a screenshot shows whether a zoomed app fills
+     its pane and whether a click lands where it was made. -->
+<meta charset="utf-8">
+<title>Zoom quadrants</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; cursor: default; }
+  body { display: grid; grid-template: 1fr 1fr / 1fr 1fr; }
+  #tl { background: #e01020; }
+  #tr { background: #2040c0; }
+  #bl { background: #e0c020; }
+  #br { background: #802090; }
+  .hit { background: #20c040 !important; }
+</style>
+<body>
+  <div id="tl"></div><div id="tr"></div><div id="bl"></div><div id="br"></div>
+  <script>
+    document.addEventListener("pointerdown", (e) => {
+      for (const d of document.querySelectorAll("div")) d.classList.remove("hit");
+      e.target.classList.add("hit");
+    });
+  </script>
+</body>

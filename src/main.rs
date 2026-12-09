@@ -281,9 +281,9 @@ impl Hub {
 
     pub fn set_zoom(&mut self, row: usize, zoom: f64) {
         self.model.set_zoom(row, zoom);
-        if !self.model.service(row).spec.native {
-            self.send(Input::Zoom(self.id(row), self.model.service(row).zoom));
-        }
+        // A web service zooms its page; a desktop app gets a smaller (or larger) window that
+        // the scene draws larger (smaller).
+        self.send(Input::Zoom(self.id(row), self.model.service(row).zoom));
     }
 
     pub fn pane_action(&mut self, row: usize, act: status::Act) {
@@ -1323,10 +1323,10 @@ fn setup(s: &mut Hub, waker: Waker) {
                 })
             });
     }
-    // Saved zoom levels reach the pages as they load.
+    // Saved zoom levels reach the pages as they load, and the apps before their first window.
     for row in 0..s.model.len() {
         let svc = s.model.service(row);
-        if !svc.spec.native && (svc.zoom - 1.0).abs() > 1e-6 {
+        if (svc.zoom - 1.0).abs() > 1e-6 {
             s.send(Input::Zoom(svc.spec.id.into(), svc.zoom));
         }
     }

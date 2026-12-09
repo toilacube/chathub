@@ -40,7 +40,8 @@ How the pieces fit: [docs/architecture.md](docs/architecture.md).
 - Sleep for rarely used services. Turn a service off. Do not disturb.
   Light, dark or follow the desktop, for Chathub and every chat in it (web
   pages, and Telegram, Slack and Zalo while their own theme follows the
-  system), even when it differs from the desktop. Zoom per web service.
+  system), even when it differs from the desktop. Zoom per service, the
+  desktop apps too (Zalo has no zoom of its own).
   English and Vietnamese UI.
 - `chathub --start|--stop|--state telegram|slack|zalo` for scripts.
 - [zalo-cli](#zalo-cli): Zalo from the terminal and from Claude Code, through
@@ -247,13 +248,18 @@ Start at login and environment variables: [docs/configuration.md](docs/configura
 | --- | --- |
 | `Ctrl+1` … `Ctrl+9`, `Ctrl+Tab` | Open a service, next service |
 | `Ctrl+\` / Ctrl+click | Split view |
-| `Ctrl+R`, `Ctrl+=` `Ctrl+-` `Ctrl+0` | Reload, zoom a web service |
+| `Ctrl+R`, `Ctrl+=` `Ctrl+-` `Ctrl+0` | Reload, zoom |
 | `Ctrl+Shift+D`, `Ctrl+Shift+L` | Do not disturb, light/dark |
 | `Ctrl+,`, `F1` | Settings, all shortcuts |
 | `Ctrl+W`, `Ctrl+Q` | Hide the window (chats keep running), quit |
 
 When a desktop app has the keyboard, Chathub keeps only `Ctrl+1` … `9`,
-`Ctrl+Tab`, `Ctrl+W`, `Ctrl+Q` and `F1`. Every other key goes to the app.
+`Ctrl+Tab`, `Ctrl+=`, `Ctrl+-`, `Ctrl+W`, `Ctrl+Q` and `F1`. Every other key
+goes to the app (`Ctrl+0` too: it is Telegram's Saved Messages; zoom back by
+steps or in Settings). A zoomed desktop app gets a window that much smaller (or
+larger) and Chathub draws it to fill its pane, so the app lays itself out for
+the new size; its text is drawn from the app's own 2× buffers, sharp up to
+about 130% on a 1.5× screen.
 Right-click a service in the sidebar to reload it, open it beside the current
 one, put it to sleep or turn it off.
 

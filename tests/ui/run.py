@@ -16,6 +16,8 @@ Then checks the log, the saved settings, the screenshots, and that no process is
                                        site, a Facebook post) open in the system browser
   python3 -I tests/ui/run.py sleep     services fall asleep out of sight and wake when opened
   python3 -I tests/ui/run.py fit       a web page fits its pane at 1.25x (CHATHUB_TEST_SIZE=WxH)
+  python3 -I tests/ui/run.py zoom      a desktop app zoomed to 150% and 90%: it fills its pane and
+                                       clicks land where they are made
   python3 -I tests/ui/run.py input     clipboard both ways, input method into foot and a web page
   python3 -I tests/ui/run.py ime-v1    input method into Electron 22 (Zalo's text-input v1)
   python3 -I tests/ui/run.py zalo      Settings' Zalo CLI card installs zalo-cli, the skills and
@@ -725,6 +727,16 @@ def run(name: str, lang: str, keep: bool) -> bool:
         if not app:
             sys.exit("perf needs Chromium (or CHATHUB_PERF_GPU_APP) for its GPU app")
         env["CHATHUB_APP_TELEGRAM"] = app
+    if name == "zoom":
+        app = gpu_app(tmp, "zoom.html")
+        if not app:
+            print("SKIP: no Chromium for the app")
+            shutil.rmtree(tmp, ignore_errors=True)
+            return True
+        env["CHATHUB_APP_TELEGRAM"] = app
+        env["CHATHUB_DEBUG"] = "1"  # "[comp] surface N: dmabuf DrmFourcc(AR24) WxH, ..."
+        # Telegram on screen, zoomed to 150% from the last run.
+        (tmp / "settings.ini").write_text("[General]\ncurrent=telegram\n[telegram]\nzoom=1.5\n")
     if name == "gpu":
         app = gpu_app(tmp, "gpu.html")
         if not app:
@@ -1181,6 +1193,50 @@ def run(name: str, lang: str, keep: bool) -> bool:
                 ok = fail(f"{mark}: " + "; ".join(wrong))
             else:
                 print(f"ok: {mark} shows the GPU app's colours in place")
+    if name == "zoom":
+        expect("[chathub] telegram window", "the app mapped")
+        # The pane is 1136x800 (right of the sidebar). At 150% the app's window is 1136/1.5 x
+        # 800/1.5; at 90% (four Ctrl+- steps: 125, 110, 100, 90) 1136/0.9 x 800/0.9.
+        sizes = {line.split("DrmFourcc(AR24) ")[1].split(",")[0] for line in log.splitlines()
+                 if line.startswith("[comp] surface ") and "DrmFourcc(AR24)" in line}
+        for want, what in [("757x533", "150%"), ("1262x889", "90%")]:
+            if want in sizes:
+                print(f"ok: at {what} the app's window is {want}")
+            else:
+                ok = fail(f"no {want} window at {what} (sizes seen: {sorted(sizes)})")
+        saved = configparser.ConfigParser()
+        saved.read(tmp / "settings.ini")
+        z = saved.get("telegram", "zoom", fallback=None)
+        if z is not None and abs(float(z) - 0.9) < 1e-6:
+            print("ok: telegram/zoom=0.9 saved")
+        else:
+            ok = fail(f"telegram/zoom is {z!r}, not 0.9")
+        # The app fills its pane at either zoom, and a click lands in the quadrant it was made
+        # over: at 150% the click at 40% of the pane turns the top-left quadrant green (unmapped,
+        # it would reach 60% of the app: bottom-right); at 90% the click at 53% the bottom-right one
+        # (unmapped: 48%, top-left).
+        colours = {"red": (0xe0, 0x10, 0x20), "blue": (0x20, 0x40, 0xc0), "yellow": (0xe0, 0xc0, 0x20),
+                   "purple": (0x80, 0x20, 0x90), "green": (0x20, 0xc0, 0x40)}
+        for mark, hit in [("01-zoom-150", None), ("02-zoom-150-click-top-left", "tl"),
+                          ("03-zoom-90-click-bottom-right", "br")]:
+            shot = out / f"{mark}.png"
+            if not shot.exists():
+                continue
+            w, h, rgb = png_pixels(shot)
+            x0, x1 = GPU_PANE_LEFT * w // 1200, w
+            wrong = []
+            for q, fx, fy, base in [("tl", 0.03, 0.03, "red"), ("tr", 0.97, 0.03, "blue"),
+                                    ("bl", 0.03, 0.97, "yellow"), ("br", 0.97, 0.97, "purple"),
+                                    ("tl", 0.25, 0.25, "red"), ("br", 0.75, 0.75, "purple")]:
+                x, y = x0 + int((x1 - x0) * fx), int(h * fy)
+                want = colours["green" if q == hit else base]
+                got = rgb(x, y)
+                if any(abs(g - c) > 8 for g, c in zip(got, want)):
+                    wrong.append(f"{q} ({x},{y}) {got} not {want}")
+            if wrong:
+                ok = fail(f"{mark}: " + "; ".join(wrong))
+            else:
+                print(f"ok: {mark}: the app fills its pane" + (f", the click turned {hit} green" if hit else ""))
     for f in out.glob("frame_*.png"):
         f.unlink()
     if keep:
