@@ -54,9 +54,114 @@ pub fn pane_at(panes: &[Pane], x: f32, y: f32) -> Option<&str> {
         .map(|p| p.id.as_str())
 }
 
+/// Where a pane's windows live in the compositor's space. A desktop app zoomed by `zoom` gets a
+/// window `zoom` times smaller than its pane (larger when zoomed out), which the scene draws
+/// `zoom` times larger, so it fills the pane. The rects sit side by side in the space as the
+/// panes do on screen, so a zoomed-out pane never overlaps its neighbour there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub pane: Pane,
+    pub zoom: f64,
+    /// The rect in the compositor's space.
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Place {
+    /// A point on screen (content points) in the space.
+    pub fn to_space(&self, x: f64, y: f64) -> (f64, f64) {
+        (
+            f64::from(self.x) + (x - f64::from(self.pane.x)) / self.zoom,
+            f64::from(self.y) + (y - f64::from(self.pane.y)) / self.zoom,
+        )
+    }
+
+    /// A point in the space on screen.
+    pub fn to_screen(&self, x: f64, y: f64) -> (f64, f64) {
+        (
+            f64::from(self.pane.x) + (x - f64::from(self.x)) * self.zoom,
+            f64::from(self.pane.y) + (y - f64::from(self.y)) * self.zoom,
+        )
+    }
+
+    /// How far a screen point is from the pane (0 inside it).
+    fn distance(&self, x: f64, y: f64) -> f64 {
+        let p = &self.pane;
+        let dx = (f64::from(p.x) - x).max(x - f64::from(p.x + p.w)).max(0.0);
+        let dy = (f64::from(p.y) - y).max(y - f64::from(p.y + p.h)).max(0.0);
+        dx.hypot(dy)
+    }
+}
+
+/// The places of `panes`, with each pane's zoom (1 for none).
+pub fn places(panes: &[Pane], zoom: impl Fn(&str) -> f64) -> Vec<Place> {
+    let mut order: Vec<&Pane> = panes.iter().collect();
+    order.sort_by_key(|p| (p.x, p.y));
+    let mut shift = 0;
+    let mut out = Vec::with_capacity(panes.len());
+    for p in order {
+        let z = zoom(&p.id);
+        let z = if z.is_finite() && z > 0.0 { z } else { 1.0 };
+        let w = ((f64::from(p.w) / z).round() as i32).max(1);
+        let h = ((f64::from(p.h) / z).round() as i32).max(1);
+        out.push(Place {
+            pane: p.clone(),
+            zoom: z,
+            x: p.x + shift,
+            y: p.y,
+            w,
+            h,
+        });
+        shift += w - p.w;
+    }
+    out
+}
+
+/// The place a screen point belongs to: the pane under it, else the nearest one.
+pub fn place_at(places: &[Place], x: f64, y: f64) -> Option<&Place> {
+    places
+        .iter()
+        .min_by(|a, b| a.distance(x, y).total_cmp(&b.distance(x, y)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zoomed_pane_has_a_smaller_window_drawn_larger() {
+        let pane = |id: &str, x, w| Pane {
+            id: id.into(),
+            x,
+            y: 0,
+            w,
+            h: 600,
+        };
+        let panes = vec![pane("zalo", 0, 400), pane("slack", 406, 400)];
+        // Not zoomed: the space is the screen.
+        let p = places(&panes, |_| 1.0);
+        assert_eq!((p[1].x, p[1].w, p[1].h), (406, 400, 600));
+        assert_eq!(p[1].to_space(500.0, 300.0), (500.0, 300.0));
+        // Zalo at 125%: a 320x480 window, drawn 1.25 times larger; Slack moves left in the space.
+        let p = places(&panes, |id| if id == "zalo" { 1.25 } else { 1.0 });
+        assert_eq!((p[0].x, p[0].w, p[0].h), (0, 320, 480));
+        assert_eq!((p[1].x, p[1].w), (326, 400));
+        assert_eq!(p[0].to_space(200.0, 300.0), (160.0, 240.0));
+        assert_eq!(p[0].to_screen(160.0, 240.0), (200.0, 300.0));
+        assert_eq!(p[1].to_space(406.0, 0.0), (326.0, 0.0));
+        // Zalo at 50%: an 800x1200 window; Slack moves right, off Zalo's rect.
+        let p = places(&panes, |id| if id == "zalo" { 0.5 } else { 1.0 });
+        assert_eq!((p[0].w, p[0].h), (800, 1200));
+        assert_eq!(p[1].x, 806);
+        assert!(p[0].x + p[0].w <= p[1].x);
+        // Points go to the pane under them, or the nearest (the divider, outside the content).
+        assert_eq!(place_at(&p, 10.0, 10.0).unwrap().pane.id, "zalo");
+        assert_eq!(place_at(&p, 405.0, 10.0).unwrap().pane.id, "slack");
+        assert_eq!(place_at(&p, -5.0, 900.0).unwrap().pane.id, "zalo");
+        assert!(place_at(&[], 0.0, 0.0).is_none());
+    }
 
     fn model() -> Model {
         let mut m = Model::new(None);

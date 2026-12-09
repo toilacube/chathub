@@ -1,0 +1,13 @@
+[
+  {"t": 7.0, "type": "mark", "name": "01-zoom-150"},
+  {"t": 7.5, "type": "click", "x": 518, "y": 320},
+  {"t": 9.0, "type": "mark", "name": "02-zoom-150-click-top-left"},
+  {"t": 9.5, "type": "key", "name": "-", "ctrl": true},
+  {"t": 10.0, "type": "key", "name": "-", "ctrl": true},
+  {"t": 10.5, "type": "key", "name": "-", "ctrl": true},
+  {"t": 11.0, "type": "key", "name": "-", "ctrl": true},
+  {"t": 13.0, "type": "click", "x": 666, "y": 424},
+  {"t": 15.0, "type": "mark", "name": "03-zoom-90-click-bottom-right"},
+  {"t": 15.5, "type": "key", "name": "q", "ctrl": true},
+  {"t": 20.0, "type": "mark", "name": "99-end"}
+]

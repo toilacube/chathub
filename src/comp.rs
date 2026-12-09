@@ -65,6 +65,7 @@ use smithay::{
     delegate_xdg_decoration, delegate_xdg_shell,
 };
 
+use crate::layout::{Place, place_at, places};
 use crate::supervisor::{State, Supervisor};
 use crate::web::{self, Browser, WebService};
 
@@ -254,6 +255,15 @@ pub struct Hub {
     /// goes down; on a monitor with a smaller scale the scene draws the apps scaled down.
     app_scale: f64,
     panes: Vec<Pane>,
+    /// The desktop apps' zoom (Settings, Ctrl+= / Ctrl+-), by service; the web services zoom
+    /// their pages themselves.
+    zooms: HashMap<String, f64>,
+    /// The panes in the space, after the zoom (`layout::places`).
+    places: Vec<Place>,
+    /// The output's size in points: the content area, or the space the places take if larger.
+    output_size: (i32, i32),
+    /// The zoom of the pane the pointer is over: a touchpad scrolls the app that much less.
+    pointer_zoom: f64,
     current: String,
     active: bool,
     wins: Vec<Win>,
@@ -462,6 +472,10 @@ pub fn run(w: Wiring) {
         size: (0, 0),
         app_scale: 0.0,
         panes: Vec::new(),
+        zooms: HashMap::new(),
+        places: Vec::new(),
+        output_size: (0, 0),
+        pointer_zoom: 1.0,
         current: String::new(),
         active: false,
         wins: Vec::new(),
@@ -521,10 +535,54 @@ impl Hub {
             })
     }
 
-    fn pane_of(&self, service: &Option<String>) -> Option<&Pane> {
+    fn place_of(&self, service: &Option<String>) -> Option<&Place> {
         service
             .as_ref()
-            .and_then(|s| self.panes.iter().find(|p| &p.id == s))
+            .and_then(|s| self.places.iter().find(|p| &p.pane.id == s))
+    }
+
+    /// The place of the window whose root surface is `root`.
+    fn place_of_root(&self, root: &WlSurface) -> Option<&Place> {
+        self.wins
+            .iter()
+            .find(|w| w.window.toplevel().is_some_and(|t| t.wl_surface() == root))
+            .and_then(|w| self.place_of(&w.service))
+    }
+
+    /// The panes' places again, after the panes or a zoom changed, and the output to fit them.
+    fn replace(&mut self) {
+        self.places = places(&self.panes, |id| self.zooms.get(id).copied().unwrap_or(1.0));
+        let (w, h) = self
+            .places
+            .iter()
+            .fold(self.size, |(w, h), p| (w.max(p.x + p.w), h.max(p.y + p.h)));
+        if (w, h) != self.output_size && self.app_scale > 0.0 {
+            self.output_size = (w, h);
+            let scale = self.app_scale;
+            let mode = Mode {
+                size: (
+                    (f64::from(w) * scale).round() as i32,
+                    (f64::from(h) * scale).round() as i32,
+                )
+                    .into(),
+                refresh: 60_000,
+            };
+            self.output.change_current_state(
+                Some(mode),
+                Some(Transform::Normal),
+                Some(Scale::Fractional(scale)),
+                Some((0, 0).into()),
+            );
+            self.output.set_preferred(mode);
+            self.space.map_output(&self.output, (0, 0));
+        }
+    }
+
+    /// A point on screen (content points) in the space, through the pane under it.
+    fn to_space(&self, x: f64, y: f64) -> Point<f64, Logical> {
+        place_at(&self.places, x, y)
+            .map_or((x, y), |p| p.to_space(x, y))
+            .into()
     }
 
     /// Puts each window in its service's pane, or off screen; sizes the main windows to the
@@ -535,7 +593,14 @@ impl Hub {
             let Some(toplevel) = self.wins[i].window.toplevel().cloned() else {
                 continue;
             };
-            let pane = self.pane_of(&self.wins[i].service).cloned();
+            // The pane's rect in the space: the pane itself, unless its app is zoomed.
+            let pane = self.place_of(&self.wins[i].service).map(|p| Pane {
+                id: p.pane.id.clone(),
+                x: p.x,
+                y: p.y,
+                w: p.w,
+                h: p.h,
+            });
             let is_dialog = toplevel.parent().is_some();
             let current = self.wins[i].service.as_deref() == Some(self.current.as_str());
             // A service off screen keeps the size it had, or gets the whole content area: Qt
@@ -674,25 +739,14 @@ impl Hub {
                         eprintln!("[comp] apps draw for scale {scale}");
                     }
                     self.size = (w, h);
-                    self.app_scale = scale;
-                    let mode = Mode {
-                        size: (
-                            (w as f64 * scale).round() as i32,
-                            (h as f64 * scale).round() as i32,
-                        )
-                            .into(),
-                        refresh: 60_000,
-                    };
-                    self.output.change_current_state(
-                        Some(mode),
-                        Some(Transform::Normal),
-                        Some(Scale::Fractional(scale)),
-                        Some((0, 0).into()),
-                    );
-                    self.output.set_preferred(mode);
-                    self.space.map_output(&self.output, (0, 0));
+                    if scale != self.app_scale {
+                        self.app_scale = scale;
+                        // A new scale: the output changes even if its size does not.
+                        self.output_size = (0, 0);
+                    }
                 }
                 self.panes = panes;
+                self.replace();
                 self.current = current;
                 if !self.sized && w > 0 && h > 0 {
                     // Clients start once the size is known: a maximized first configure of 0x0
@@ -722,6 +776,15 @@ impl Hub {
                 }
             }
             Input::Web(r) => self.browser.request(r),
+            Input::Zoom(id, z) if self.sup.is_native(&id) => {
+                if (z - 1.0).abs() < 1e-6 {
+                    self.zooms.remove(&id);
+                } else {
+                    self.zooms.insert(id, z);
+                }
+                self.replace();
+                self.arrange();
+            }
             Input::Zoom(id, z) => self.browser.set_zoom(&id, z),
             Input::Dark(dark) => self.browser.set_dark(dark),
             Input::Ime(ImeText::Preedit(text, cursor)) => self.text_inputs.preedit(&text, cursor),
@@ -732,7 +795,8 @@ impl Hub {
                 self.quitting = Some(Instant::now());
             }
             Input::Motion { x, y } => {
-                let pos = Point::from((x, y));
+                let pos = self.to_space(x, y);
+                self.pointer_zoom = place_at(&self.places, x, y).map_or(1.0, |p| p.zoom);
                 let under = self.surface_under(pos);
                 let pointer = self.seat.get_pointer().unwrap();
                 pointer.motion(
@@ -798,6 +862,12 @@ impl Hub {
                 finger,
                 stop,
             } => {
+                // A touchpad moves a zoomed app's page as far as the fingers go on screen.
+                let (dx, dy) = if finger {
+                    (dx / self.pointer_zoom, dy / self.pointer_zoom)
+                } else {
+                    (dx, dy)
+                };
                 let mut frame = AxisFrame::new(time).source(if finger {
                     AxisSource::Finger
                 } else {
@@ -1058,10 +1128,19 @@ impl Hub {
             };
             let root = toplevel.wl_surface().clone();
             let origin = loc - window.geometry().loc;
+            let first = layers.len();
             self.collect(&root, origin, &mut layers);
             for (popup, offset) in PopupManager::popups_for_surface(&root) {
                 let o = loc + offset - popup.geometry().loc;
                 self.collect(popup.wl_surface(), o, &mut layers);
+            }
+            // From the space to the screen: a zoomed app's surfaces drawn `zoom` times larger.
+            if let Some(place) = self.place_of_root(&root) {
+                for l in &mut layers[first..] {
+                    let (x, y) = place.to_screen(f64::from(l.x), f64::from(l.y));
+                    let z = place.zoom as f32;
+                    (l.x, l.y, l.w, l.h) = (x as f32, y as f32, l.w * z, l.h * z);
+                }
             }
         }
         let mut titles: Vec<(String, String)> = Vec::new();
@@ -1113,9 +1192,23 @@ impl Hub {
             .and_then(|w| Some(self.space.element_location(w)? - w.geometry().loc))
             .unwrap_or_default();
         let (x, y, w, h) = field.rect.unwrap_or((0, 0, 1, 20));
+        // On screen: a zoomed app's caret is that much larger.
+        let (x, y, w, h) = match self.place_of_root(&root) {
+            Some(p) => {
+                let (sx, sy) = p.to_screen(f64::from(origin.x + x), f64::from(origin.y + y));
+                let z = p.zoom;
+                (
+                    sx as i32,
+                    sy as i32,
+                    (f64::from(w) * z).round() as i32,
+                    (f64::from(h) * z).round() as i32,
+                )
+            }
+            None => (origin.x + x, origin.y + y, w, h),
+        };
         // Scrolled out of sight, the caret is kept on screen: the field is still on.
-        let x = (origin.x + x).clamp(0, (self.size.0 - 1).max(0));
-        let y = (origin.y + y).clamp(0, (self.size.1 - 1).max(0));
+        let x = x.clamp(0, (self.size.0 - 1).max(0));
+        let y = y.clamp(0, (self.size.1 - 1).max(0));
         Some((x as f32, y as f32, w.max(1) as f32, h.max(1) as f32))
     }
 
@@ -1272,12 +1365,12 @@ impl Hub {
         let Some(window_geo) = self.space.element_geometry(window) else {
             return;
         };
-        // Inside the window's own pane.
+        // Inside the window's own pane (its rect in the space).
         let pane = self
             .wins
             .iter()
             .find(|w| &w.window == window)
-            .and_then(|w| self.pane_of(&w.service));
+            .and_then(|w| self.place_of(&w.service));
         let mut target = match pane {
             Some(p) => Rectangle::new((p.x, p.y).into(), (p.w, p.h).into()),
             None => Rectangle::from_size(self.size.into()),

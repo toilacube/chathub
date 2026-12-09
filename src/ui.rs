@@ -935,7 +935,7 @@ fn settings(s: &Hub, p: &Palette) -> El {
                 ))
                 .child(cell(
                     COLUMNS[5],
-                    if on && !svc.spec.native {
+                    if on {
                         Some(zoom_control(p, r, svc.zoom))
                     } else {
                         None

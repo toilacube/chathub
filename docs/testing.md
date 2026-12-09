@@ -59,6 +59,7 @@ stand-ins wrote, and that no process is left behind.
 | `links` | Links in a web service go to the system browser and the service stays on screen: a link through Messenger's link shim (`l.messenger.com/l.php?u=…`, which sends a link it cannot vouch for on to Facebook's `flx/warn` page) opens as the link it carries, a popup of the service's own page that then leaves the site goes out and closes, a Facebook post shared in Messenger goes out |
 | `sleep` | Two web services falling asleep after 3 s out of sight, waking one by clicking it, do not disturb |
 | `fit` | A zoomed web page fits its pane on a 2560×1440 monitor at 1.25× |
+| `zoom` | A zoomed desktop app: a Chromium app window as Telegram (`tests/ui/web/zoom.html`, four coloured quadrants, a click turns its quadrant green), saved at 150%. Its window is the pane's size over 150%, drawn to fill the pane; a click at 40% of the pane lands in the top-left quadrant (unmapped it would land bottom-right); four `Ctrl+-` (Chathub's over the app) take it to 90%, a larger window drawn smaller that still fills the pane, and a click at 53% lands bottom-right (unmapped: top-left); `telegram/zoom=0.9` saved. Skipped without Chromium |
 | `input` | Copy in an app → desktop clipboard; copy on the desktop → `Ctrl+Shift+V` in foot and `Ctrl+V` in a web page; Vietnamese from the input method into foot and into a web page (preedit, then commit); an app that copied restarts and its copy still pastes |
 | `ime-v1` | Vietnamese into an Electron 22 window over text-input v1, as Zalo gets it |
 | `zalo` | Settings → Zalo CLI: installs zalo-cli and zalo-mcp, links the skills into two Claude Code config dirs, adds the MCP server to both through a stand-in `claude`, copies the example commands to the fake clipboard. Chathub runs with a home of the test's own (a stand-in Zalo for Linux install in it) and a `PATH` without your zalo-cli and claude |
@@ -73,7 +74,7 @@ stand-ins wrote, and that no process is left behind.
 ```sh
 cargo build --release
 python3 -I tests/ui/run.py smoke [--lang vi] [--keep]
-python3 -I tests/ui/run.py links sleep fit input ime-v1 zalo slack appearance inbox reply gpu agents
+python3 -I tests/ui/run.py links sleep fit zoom input ime-v1 zalo slack appearance inbox reply gpu agents
 CHATHUB_DMABUF_COPY=1 python3 -I tests/ui/run.py gpu   # the CPU copy Chathub falls back to
 CHATHUB_TEST_SIZE=2048x1152 CHATHUB_TEST_SCALE=1.25 CHATHUB_PERF_FPS=60 python3 -I tests/ui/run.py perf
 ```

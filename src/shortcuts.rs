@@ -23,11 +23,19 @@ pub enum Action {
 }
 
 impl Action {
-    /// Whether the shortcut stays Chathub's while a native app has the keyboard.
+    /// Whether the shortcut stays Chathub's while a native app has the keyboard. Zooming in and
+    /// out does (Zalo has no zoom of its own); Ctrl+0 stays the app's (Telegram's Saved
+    /// Messages), so a zoomed app goes back to 100% by steps or in Settings.
     pub fn always(self) -> bool {
         matches!(
             self,
-            Action::Open(_) | Action::Step(_) | Action::Hide | Action::Quit | Action::Help
+            Action::Open(_)
+                | Action::Step(_)
+                | Action::ZoomIn
+                | Action::ZoomOut
+                | Action::Hide
+                | Action::Quit
+                | Action::Help
         )
     }
 }
@@ -165,7 +173,9 @@ mod tests {
         assert_eq!(action(&key(Key::Command('1'), true, true)), None);
         // Over a native app only these stay Chathub's.
         assert!(Action::Open(1).always() && Action::Quit.always() && Action::Help.always());
-        assert!(!Action::Reload.always() && !Action::Settings.always() && !Action::ZoomIn.always());
+        assert!(!Action::Reload.always() && !Action::Settings.always());
+        // Zalo has no zoom of its own; Ctrl+0 stays Telegram's Saved Messages.
+        assert!(Action::ZoomIn.always() && Action::ZoomOut.always() && !Action::ZoomReset.always());
     }
 
     #[test]
