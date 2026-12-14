@@ -40,6 +40,7 @@ clients of the compositor (socket chathub-rune-$USER)
 | `src/supervisor.rs` | The desktop apps' processes: start, crash loop detection, hand-over, quit |
 | `src/apps.rs` | Where each desktop app is installed, its arguments, environment and icon |
 | `src/web.rs` | The shared Chromium: profiles, CDP, page scripts, badges, notifications, downloads |
+| `src/launcher.rs` | The desktop apps' dock badges (`com.canonical.Unity.LauncherEntry` on the session bus): Zalo's unread count, which its window title never has |
 | `src/clipboard.rs` | The clipboard bridge with the desktop |
 | `src/textinput.rs` | `zwp_text_input_v3` and `zwp_text_input_v1` |
 | `src/control.rs` | The control socket and the `--start/--stop/--state` client |

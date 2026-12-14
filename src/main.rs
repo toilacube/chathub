@@ -20,6 +20,7 @@ mod i18n;
 mod inbox;
 mod ini;
 mod keymap;
+mod launcher;
 mod layout;
 mod model;
 mod shortcuts;
@@ -554,6 +555,19 @@ impl Hub {
         }
         self.scene = scene;
         self.update_tray();
+    }
+
+    /// A desktop app's dock badge (Zalo's real count: its title has none).
+    fn on_launcher(&mut self, b: launcher::Badge) {
+        let Some(row) = self.model.native_of_launcher(&b.app) else {
+            return;
+        };
+        if self.model.report_launcher(row, b.count, b.visible) {
+            // The UI tests read it.
+            let svc = self.model.service(row);
+            eprintln!("[chathub] {} badge {:?}", svc.spec.id, svc.badge_text());
+            self.update_tray();
+        }
     }
 
     fn on_web(&mut self, ev: web::Event) {
@@ -1268,6 +1282,14 @@ fn setup(s: &mut Hub, waker: Waker) {
         adapters.push(Box::new(inbox::slack::SlackCli::new(slack_cli)));
         let telegram_cli = std::env::var_os("CHATHUB_TELEGRAM_CLI_BIN").map(PathBuf::from);
         adapters.push(Box::new(inbox::telegram::TelegramCli::new(telegram_cli)));
+    }
+    // The desktop apps' dock badges, inside Chathub or not (Zalo's count is only there).
+    if let Some(address) = dbus::session_address() {
+        let handle = handle.clone();
+        let heard = move |b| handle.update(move |s: &mut Hub, _| s.on_launcher(b));
+        if let Err(e) = launcher::watch(&address, heard) {
+            eprintln!("[chathub] no dock badges: {e}");
+        }
     }
     let mut ib = inbox::Inbox::new(adapters, files);
     for svc in s.model.services() {

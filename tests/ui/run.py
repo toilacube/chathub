@@ -656,6 +656,16 @@ def run(name: str, lang: str, keep: bool) -> bool:
         env["CHATHUB_APP_TELEGRAM"] = (
             f'{tmp}/bin/fake-telegram -T "Telegram (2)" {fake} app {tmp} {env["DBUS_SESSION_BUS_ADDRESS"]}'
         )
+        # The Zalo stand-in gives its unread count to the dock as zalo-linux does (its window
+        # title, "Zalo", has none): 23 on the session bus, Chathub's proxy.
+        w = tmp / "bin" / "zalo-badge"
+        w.write_text(
+            "#!/bin/sh\nsleep 2\n"
+            "gdbus emit --session --object-path /com/canonical/unity/launcherentry/zalo_linux "
+            "--signal com.canonical.Unity.LauncherEntry.Update application://zalo-linux.desktop "
+            "\"{'count': <int64 23>, 'count-visible': <true>}\"\nexec sleep 600\n")
+        w.chmod(0o755)
+        env["CHATHUB_APP_ZALO"] = f"{tmp}/bin/fake-zalo -T Zalo {w}"
         w = tmp / "bin" / "fake-zalo-cli"
         w.write_text(f'#!/bin/sh\nexec {fake} zalo-cli {tmp} "$@"\n')
         w.chmod(0o755)
@@ -1038,6 +1048,10 @@ def run(name: str, lang: str, keep: bool) -> bool:
             ok = fail(f"the desktop did not get all six notifications: {shown}")
         else:
             print("ok: the desktop still got every notification (the proxy only listens)")
+        if shutil.which("gdbus"):
+            expect('[chathub] zalo badge "23"', "Zalo's dock badge (23) reached its sidebar badge")
+        else:
+            print("SKIP: no gdbus for Zalo's dock badge")
         expect("[inbox] zalo-cli up", "zalo-cli adapter up")
         expect("[inbox] desktop-notify up", "desktop-notify adapter up")
         expect("[inbox] web-notify up", "web-notify adapter up")

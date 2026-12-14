@@ -344,6 +344,19 @@ impl Model {
         self.services.iter().position(|s| s.spec.id == id)
     }
 
+    /// The desktop app a launcher badge is for, by its desktop id
+    /// ("application://zalo-linux.desktop" is Zalo's, "org.telegram.desktop" Telegram's).
+    pub fn native_of_launcher(&self, app_uri: &str) -> Option<usize> {
+        let id = app_uri.strip_prefix("application://").unwrap_or(app_uri);
+        let id = id
+            .strip_suffix(".desktop")
+            .unwrap_or(id)
+            .to_ascii_lowercase();
+        self.services
+            .iter()
+            .position(|s| s.spec.native && !id.is_empty() && id.contains(s.spec.id))
+    }
+
     fn save(&mut self, row: usize, key: &str, value: impl ToString) {
         let id = self.services[row].spec.id;
         self.ini.set(&format!("{id}/{key}"), value);
@@ -484,6 +497,22 @@ impl Model {
         };
         self.services[row].from_badge = Some(state);
         self.update_unread(row)
+    }
+
+    /// A desktop app's launcher badge (launcher::Badge): the count it gives its dock icon,
+    /// which wins over the title as a page's badge does. A hidden count is none.
+    pub fn report_launcher(
+        &mut self,
+        row: usize,
+        count: Option<i64>,
+        visible: Option<bool>,
+    ) -> bool {
+        let value = match (count, visible) {
+            (_, Some(false)) => "0".to_string(),
+            (Some(n), _) => n.clamp(0, 9_999_999).to_string(),
+            (None, _) => return false,
+        };
+        self.report_badge(row, &value)
     }
 
     fn update_unread(&mut self, row: usize) -> bool {
@@ -737,6 +766,40 @@ mod tests {
         assert_eq!(unread(&m), 5);
         m.report_badge(messenger, "0");
         assert_eq!(unread(&m), 0);
+        assert_eq!(m.total_unread(), 0);
+    }
+
+    #[test]
+    fn counts_a_desktop_apps_launcher_badge() {
+        let mut m = Model::new(Some(&temp()));
+        let zalo = m.index_of("zalo").unwrap();
+        let of = |uri| m.native_of_launcher(uri);
+        assert_eq!(of("application://zalo-linux.desktop"), Some(zalo));
+        assert_eq!(
+            of("application://org.telegram.desktop.desktop"),
+            m.index_of("telegram")
+        );
+        assert_eq!(of("application://Slack.desktop"), m.index_of("slack"));
+        // Web services have no desktop app; unknown apps are no one's.
+        assert_eq!(of("application://whatsapp.desktop"), None);
+        assert_eq!(of("application://firefox.desktop"), None);
+        assert_eq!(of(""), None);
+
+        let unread = |m: &Model| m.service(zalo).badge_text();
+        // Zalo's window title never holds a count: the badge is the only one.
+        m.report_title(zalo, "Zalo");
+        assert!(m.report_launcher(zalo, Some(23), Some(true)));
+        assert_eq!(unread(&m), "23");
+        m.report_title(zalo, " Zalo - bạn có tin nhắn mới ");
+        assert_eq!(unread(&m), "23");
+        assert!(m.report_launcher(zalo, Some(140), None));
+        assert_eq!(unread(&m), "99+");
+        // Only the visibility, or nothing: hidden is none, nothing changes nothing.
+        assert!(!m.report_launcher(zalo, None, None));
+        assert!(m.report_launcher(zalo, None, Some(false)));
+        assert_eq!(unread(&m), "");
+        assert!(!m.report_launcher(zalo, Some(-4), Some(true)));
+        assert_eq!(unread(&m), "");
         assert_eq!(m.total_unread(), 0);
     }
 

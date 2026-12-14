@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Zalo's unread count shows on its sidebar badge. Zalo's window title is
+  always "Zalo", so the badge stayed empty; Chathub now reads the count Zalo
+  gives its dock icon (the launcher API's `Update` signal on the session bus,
+  which zalo-linux sends), also while Zalo is open outside Chathub. A desktop
+  app's dock count wins over its window title, as a web page's badge does.
+  Needs a zalo-linux that sends it (Zalo's own `app.setBadgeCount` does
+  nothing outside Unity).
+
 ## 0.5.1 (2026-12-08)
 
 - Links in Messenger and X open in the browser again instead of in a window
