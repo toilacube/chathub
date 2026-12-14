@@ -567,7 +567,7 @@ fn with_scheme(m: &Message, scheme: u32) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::appearance::{DARK, LIGHT};
     use crate::dbus::{Conn, ERROR};
@@ -578,9 +578,9 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
 
     /// A bus of the test's own, gone when dropped.
-    struct Bus {
+    pub(crate) struct Bus {
         child: Child,
-        address: String,
+        pub(crate) address: String,
     }
 
     impl Drop for Bus {
@@ -590,7 +590,7 @@ mod tests {
         }
     }
 
-    fn private_bus(dir: &Path) -> Option<Bus> {
+    pub(crate) fn private_bus(dir: &Path) -> Option<Bus> {
         let socket = dir.join("bus");
         let conf = dir.join("bus.conf");
         std::fs::write(

@@ -263,6 +263,19 @@ impl<'a> Rd<'a> {
         })
     }
 
+    /// An 8-byte value (`x`, `t`, `d`) as its bits.
+    pub fn u64(&mut self) -> io::Result<u64> {
+        self.align(8)?;
+        let s = self.take(8)?;
+        let mut a = [0u8; 8];
+        a.copy_from_slice(s);
+        Ok(if self.big {
+            u64::from_be_bytes(a)
+        } else {
+            u64::from_le_bytes(a)
+        })
+    }
+
     pub fn string(&mut self) -> io::Result<&'a str> {
         let n = self.u32()? as usize;
         let s = self.take(n + 1)?;
@@ -319,15 +332,7 @@ impl<'a> Rd<'a> {
                 }
             }
             b'x' | b't' | b'd' => {
-                self.align(8)?;
-                let s = self.take(8)?;
-                let mut a = [0u8; 8];
-                a.copy_from_slice(s);
-                let v = if self.big {
-                    u64::from_be_bytes(a)
-                } else {
-                    u64::from_le_bytes(a)
-                };
+                let v = self.u64()?;
                 if let Some(o) = out {
                     o.pad(8);
                     o.b.extend(v.to_le_bytes());
