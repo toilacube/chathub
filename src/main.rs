@@ -87,6 +87,8 @@ pub struct Hub {
     button: Option<u32>,
     pub menu: Option<Menu>,
     pub overlay: Overlay,
+    /// The web service in a clean sign-in (`web::Browser::sign_in`), if any.
+    pub signing_in: Option<String>,
     /// The window has the keyboard.
     active: bool,
     pub accent: String,
@@ -297,7 +299,20 @@ impl Hub {
             status::Act::Start => self.send(Input::Start(id)),
             status::Act::Restart => self.send(Input::Restart(id)),
             status::Act::TakeOver => self.send(Input::TakeOver(id)),
+            status::Act::FinishSignIn => self.finish_sign_in(),
         }
+    }
+
+    /// The service's page in a browser no program drives, for sign-in pages that refuse a driven
+    /// one (`web::Browser::sign_in`).
+    pub fn sign_in(&mut self, row: usize) {
+        self.menu = None;
+        self.send(Input::Web(web::Request::SignIn(self.id(row))));
+    }
+
+    pub fn finish_sign_in(&mut self) {
+        self.menu = None;
+        self.send(Input::Web(web::Request::FinishSignIn));
     }
 
     /// A press in the content area: the pane under it becomes current.
@@ -630,6 +645,13 @@ impl Hub {
                 }
             }
             web::Event::Exited(why) => eprintln!("[web] browser exited: {why}"),
+            web::Event::SignIn(id) => {
+                match &id {
+                    Some(id) => eprintln!("[chathub] {id} clean sign-in"),
+                    None => eprintln!("[chathub] clean sign-in over"),
+                }
+                self.signing_in = id;
+            }
             web::Event::Log(line) => {
                 if std::env::var_os("CHATHUB_DEBUG").is_some() {
                     eprintln!("[web] {line}");
@@ -1587,6 +1609,7 @@ fn main() {
         button: None,
         menu: None,
         overlay: Overlay::None,
+        signing_in: None,
         active: false,
         accent,
         web_urls,

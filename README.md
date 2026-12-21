@@ -27,7 +27,9 @@ How the pieces fit: [docs/architecture.md](docs/architecture.md).
   notifications and updates. They start with Chathub, restart after a crash
   and quit with it.
 - Messenger, WhatsApp and X: stay signed in; notifications go to the desktop;
-  links open in your browser; downloads go to `~/Downloads`.
+  links open in your browser; downloads go to `~/Downloads`. A sign-in page
+  that refuses Chathub's browser (X: "We've temporarily limited your login")
+  takes right-click → **Sign in without automation**.
 - Unread badges on the sidebar, in the window title and in the tray.
 - Inbox: new messages from every app in one place, by conversation, and
   `chathub --inbox [--watch] [--json]` for the terminal and Claude Code.

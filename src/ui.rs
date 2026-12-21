@@ -441,7 +441,13 @@ fn content(s: &Hub, p: &Palette) -> El {
         let svc = s.model.service(row);
         let app = s.scene.apps.iter().find(|a| a.id == pane.id);
         let has_window = s.scene.windows.contains(&pane.id);
-        if let Some(st) = pane_status(svc, app, has_window) {
+        let paused = s
+            .signing_in
+            .as_deref()
+            .filter(|id| *id != pane.id && !svc.spec.native && svc.enabled && !svc.sleeping)
+            .and_then(|id| s.model.index_of(id))
+            .map(|r| status::paused_for_sign_in(svc.spec.name, s.model.service(r).spec.name));
+        if let Some(st) = paused.or_else(|| pane_status(svc, app, has_window)) {
             content = content.child(status_overlay(p, row, pane, st));
         }
     }
@@ -533,6 +539,21 @@ fn menu(s: &Hub, p: &Palette, m: Menu) -> El {
             move |s: &mut Hub| s.open_beside(row),
         ),
     ];
+    if s.signing_in.as_deref() == Some(svc.spec.id) {
+        items.push(menu_item(
+            p,
+            "menu-finish-sign-in",
+            tr("Finish signing in"),
+            |s: &mut Hub| s.finish_sign_in(),
+        ));
+    } else if !svc.spec.native && svc.enabled && !svc.sleeping && s.signing_in.is_none() {
+        items.push(menu_item(
+            p,
+            "menu-sign-in",
+            tr("Sign in without automation"),
+            move |s: &mut Hub| s.sign_in(row),
+        ));
+    }
     if !s.model.is_shown(row) && !svc.sleeping {
         items.push(menu_item(
             p,

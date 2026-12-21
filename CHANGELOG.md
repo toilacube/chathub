@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Right-click a web service → **Sign in without automation**: its page opens
+  in its pane in a plain Chromium, one without the DevTools pipe Chathub
+  drives the services through, for sign-in pages that turn a driven browser
+  away (X: "We've temporarily limited your login. Please try again later.").
+  The other web services pause meanwhile, since both browsers need the same
+  profile folder. **Finish signing in** (in the menu, or on a paused pane), or
+  that page closing its window, starts Chathub's browser again, signed in.
+
 ## 0.5.1 (2026-12-08)
 
 - Links in Messenger and X open in the browser again instead of in a window
