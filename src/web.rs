@@ -239,6 +239,8 @@ pub enum Event {
     },
     /// The browser exited (it is started again while services want it).
     Exited(String),
+    /// A clean sign-in started (the service) or ended (None).
+    SignIn(Option<String>),
     Log(String),
 }
 
@@ -251,6 +253,9 @@ pub enum Request {
         page: String,
         index: u64,
     },
+    /// `Browser::sign_in`, `Browser::finish_sign_in`.
+    SignIn(String),
+    FinishSignIn,
 }
 
 pub struct Config {
@@ -371,6 +376,9 @@ pub struct Browser {
     /// starting can win the profile's singleton and become the browser itself (one without the
     /// DevTools pipe), and ours would hand over to it and exit.
     queued: Vec<WebService>,
+    /// A clean sign-in: the service in a browser without the DevTools pipe, while ours is
+    /// stopped (both use one profile folder, which only one browser may hold).
+    signin: Option<(String, Child)>,
 }
 
 impl Browser {
@@ -380,6 +388,7 @@ impl Browser {
             child: None,
             wire: None,
             queued: Vec::new(),
+            signin: None,
             shared: Arc::default(),
             emit,
             wanted: Vec::new(),
@@ -390,8 +399,80 @@ impl Browser {
         }
     }
 
+    /// The browser whose windows are the services' (the clean sign-in's while it runs).
     pub fn pid(&self) -> Option<u32> {
-        self.child.as_ref().map(Child::id)
+        match &self.signin {
+            Some((_, c)) => Some(c.id()),
+            None => self.child.as_ref().map(Child::id),
+        }
+    }
+
+    /// The service being signed in to cleanly, if any.
+    #[cfg(test)]
+    fn signing_in(&self) -> Option<&str> {
+        self.signin.as_ref().map(|(id, _)| id.as_str())
+    }
+
+    /// Opens the service in a plain browser, one no program drives: sign-in pages that look for
+    /// automation (X: "We've temporarily limited your login") see an ordinary Chromium. Ours
+    /// stops first, since both need the same profile folder; the other web services pause until
+    /// `finish_sign_in`, or until that window closes. The cookies stay in the profile, so ours
+    /// starts again signed in.
+    pub fn sign_in(&mut self, id: &str) {
+        if self.signin.is_some() {
+            return;
+        }
+        let Some(svc) = self.wanted.iter().find(|s| s.id == id).cloned() else {
+            return;
+        };
+        self.halt();
+        let mut c = self.command(&svc);
+        c.stdout(Stdio::null());
+        if std::env::var_os("CHATHUB_DEBUG").is_none() {
+            c.stderr(Stdio::null());
+        }
+        match c.spawn() {
+            Ok(child) => {
+                eprintln!("[web] {id}: clean sign-in (pid {})", child.id());
+                self.signin = Some((id.to_string(), child));
+                (self.emit)(Event::SignIn(Some(id.to_string())));
+            }
+            Err(e) => {
+                (self.emit)(Event::Log(format!("cannot start a clean sign-in: {e}")));
+                self.restart_at = Some(Instant::now());
+            }
+        }
+    }
+
+    /// Ends the clean sign-in: its browser quits as it would on its own (SIGTERM, so it writes
+    /// the cookies out) and ours starts again.
+    pub fn finish_sign_in(&mut self) {
+        let Some((id, mut child)) = self.signin.take() else {
+            return;
+        };
+        end(&mut child, Duration::from_secs(10));
+        eprintln!("[web] {id}: clean sign-in over");
+        (self.emit)(Event::SignIn(None));
+        self.restart_at = Some(Instant::now());
+    }
+
+    /// Stops our browser without starting it again; `wanted` stays.
+    fn halt(&mut self) {
+        self.cfg.agents.browser_gone();
+        if let Some(mut child) = self.child.take() {
+            end(&mut child, Duration::from_secs(3));
+        }
+        self.wire = None;
+        {
+            let mut sh = self.shared.lock().unwrap();
+            sh.pages.clear();
+            sh.contexts.clear();
+            sh.pending.clear();
+        }
+        self.launched.clear();
+        self.queued.clear();
+        self.restart_at = None;
+        self.quick_exits = 0;
     }
 
     /// Which service a browser window belongs to, from its xdg app_id
@@ -413,6 +494,15 @@ impl Browser {
             .map(|s| s.id.clone())
             .collect();
         self.shared.lock().unwrap().services = wanted.clone();
+        if let Some((id, _)) = &self.signin {
+            // The other services wait for the sign-in; turning its own service off ends it.
+            let id = id.clone();
+            self.wanted = wanted;
+            if !self.wanted.iter().any(|w| w.id == id) {
+                self.finish_sign_in();
+            }
+            return;
+        }
         for id in gone {
             self.close(&id);
         }
@@ -529,6 +619,11 @@ impl Browser {
     }
 
     pub fn request(&mut self, r: Request) {
+        match r {
+            Request::SignIn(id) => return self.sign_in(&id),
+            Request::FinishSignIn => return self.finish_sign_in(),
+            _ => {}
+        }
         let Some(w) = self.wire.clone() else { return };
         let sh = self.shared.lock().unwrap();
         match r {
@@ -568,6 +663,7 @@ impl Browser {
                     json!({ "expression": js, "userGesture": true }),
                 );
             }
+            Request::SignIn(_) | Request::FinishSignIn => {}
         }
     }
 
@@ -596,6 +692,13 @@ impl Browser {
     /// The browser exited: start it again while services want it. A service whose window went
     /// away (the page closed itself) opens again.
     pub fn tick(&mut self) {
+        if let Some((_, child)) = &mut self.signin {
+            if !matches!(child.try_wait(), Ok(None)) {
+                // Its window closed (the page closed it, or it crashed).
+                self.finish_sign_in();
+            }
+            return;
+        }
         if let Some(child) = &mut self.child {
             if let Ok(Some(status)) = child.try_wait() {
                 self.child = None;
@@ -658,21 +761,25 @@ impl Browser {
 
     pub fn stop(&mut self) {
         self.wanted.clear();
-        self.cfg.agents.browser_gone();
-        if let Some(child) = &mut self.child {
-            crate::supervisor::terminate(child.id());
-            let end = Instant::now() + Duration::from_secs(3);
-            while Instant::now() < end {
-                if let Ok(Some(_)) = child.try_wait() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some((_, mut child)) = self.signin.take() {
+            end(&mut child, Duration::from_secs(3));
         }
-        self.child = None;
+        self.halt();
     }
+}
+
+/// SIGTERM, then SIGKILL if it is still there after `grace`.
+fn end(child: &mut Child, grace: Duration) {
+    crate::supervisor::terminate(child.id());
+    let until = Instant::now() + grace;
+    while Instant::now() < until {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 impl Drop for Browser {
@@ -1202,6 +1309,174 @@ mod tests {
         assert_eq!(b.service_for_app_id("chrome-x.com__messages-Default"), None);
         assert_eq!(b.service_for_app_id("chromium"), None);
         b.child = None;
+    }
+
+    /// A stand-in browser that logs each start ("pid args") and stays up until told to quit.
+    fn fake_browser(name: &str) -> (Browser, std::path::PathBuf, Arc<Mutex<Vec<String>>>) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir(name);
+        let log = dir.join("starts");
+        let program = dir.join("chromium");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\necho \"$$ $*\" >> '{}'\nexec sleep 30\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let emit: Emit = Arc::new({
+            let events = events.clone();
+            move |ev| {
+                if let Event::SignIn(id) = ev {
+                    events.lock().unwrap().push(format!("{id:?}"));
+                }
+            }
+        });
+        let b = Browser::new(
+            Config {
+                program: program.display().to_string(),
+                user_data_dir: dir.join("web").display().to_string(),
+                downloads: dir.display().to_string(),
+                socket: "wayland-test".into(),
+                flags: vec![],
+                bus: None,
+                agents: Bridge::default(),
+            },
+            emit,
+        );
+        (b, log, events)
+    }
+
+    fn starts(log: &std::path::Path, n: usize) -> Vec<String> {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let lines: Vec<String> = std::fs::read_to_string(log)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            if lines.len() >= n || Instant::now() > until {
+                return lines;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn alive(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+            !s.rsplit(')')
+                .next()
+                .unwrap_or("")
+                .trim_start()
+                .starts_with('Z')
+        })
+    }
+
+    fn two_services() -> Vec<WebService> {
+        vec![
+            svc("x", "https://x.com/messages", &[]),
+            svc("messenger", "https://www.messenger.com/", &[]),
+        ]
+    }
+
+    #[test]
+    fn signs_in_with_a_browser_nothing_drives() {
+        let (mut b, log, events) = fake_browser("signin");
+        b.ensure(two_services());
+        let first = starts(&log, 1);
+        assert!(first[0].contains("--remote-debugging-pipe"), "{first:?}");
+        let ours = b.pid().unwrap();
+
+        b.request(Request::SignIn("x".into()));
+        assert_eq!(b.signing_in(), Some("x"));
+        assert!(
+            !alive(ours),
+            "our browser holds the profile folder until it is stopped"
+        );
+        let lines = starts(&log, 2);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let clean = &lines[1];
+        assert!(clean.contains("--profile-directory=x"), "{clean}");
+        assert!(clean.contains("--app=https://x.com/messages"), "{clean}");
+        assert!(
+            !clean.contains("remote-debugging"),
+            "the sign-in browser is driven: {clean}"
+        );
+        let clean_pid: u32 = clean.split(' ').next().unwrap().parse().unwrap();
+        assert_eq!(
+            b.pid(),
+            Some(clean_pid),
+            "its windows go to the service's pane"
+        );
+
+        // Nothing else starts meanwhile: a second browser would take the profile folder.
+        b.ensure(two_services());
+        b.tick();
+        std::thread::sleep(Duration::from_millis(300));
+        b.tick();
+        assert_eq!(starts(&log, 3).len(), 2);
+
+        b.request(Request::FinishSignIn);
+        assert_eq!(b.signing_in(), None);
+        assert!(!alive(clean_pid));
+        b.tick();
+        let lines = starts(&log, 3);
+        assert_eq!(lines.len(), 3, "our browser starts again: {lines:?}");
+        assert!(lines[2].contains("--remote-debugging-pipe"), "{lines:?}");
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec!["Some(\"x\")".to_string(), "None".to_string()]
+        );
+        b.stop();
+    }
+
+    #[test]
+    fn closing_the_sign_in_window_ends_it() {
+        let (mut b, log, events) = fake_browser("signin-closed");
+        b.ensure(two_services());
+        starts(&log, 1);
+        b.request(Request::SignIn("x".into()));
+        starts(&log, 2);
+        let clean_pid = b.pid().unwrap();
+        crate::supervisor::terminate(clean_pid);
+        let until = Instant::now() + Duration::from_secs(5);
+        while b.signing_in().is_some() && Instant::now() < until {
+            b.tick();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(b.signing_in(), None);
+        b.tick();
+        let lines = starts(&log, 3);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[2].contains("--remote-debugging-pipe"), "{lines:?}");
+        assert_eq!(
+            events.lock().unwrap().last().map(String::as_str),
+            Some("None")
+        );
+        b.stop();
+    }
+
+    #[test]
+    fn turning_the_service_off_ends_its_sign_in() {
+        let (mut b, log, _) = fake_browser("signin-off");
+        b.ensure(two_services());
+        starts(&log, 1);
+        b.request(Request::SignIn("x".into()));
+        starts(&log, 2);
+        let clean_pid = b.pid().unwrap();
+        b.ensure(vec![svc("messenger", "https://www.messenger.com/", &[])]);
+        assert_eq!(b.signing_in(), None);
+        assert!(!alive(clean_pid));
+        b.tick();
+        let lines = starts(&log, 3);
+        assert!(
+            lines[2].contains("--profile-directory=messenger"),
+            "{lines:?}"
+        );
+        b.stop();
     }
 
     #[test]

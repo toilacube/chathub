@@ -18,6 +18,20 @@ pub enum Act {
     Restart,
     /// Close the copy outside Chathub and start it here.
     TakeOver,
+    /// End the clean sign-in (`web::Browser::sign_in`).
+    FinishSignIn,
+}
+
+/// A web service's pane while another one is signed in to without automation: the browser they
+/// share is the sign-in's until it ends.
+pub fn paused_for_sign_in(name: &str, signing_in: &str) -> Status {
+    Status {
+        detail: tr("Web services start again when the sign-in is over."),
+        ..status(
+            trf("%1 is paused while you sign in to %2.", &[name, signing_in]),
+            Some((tr("Finish signing in"), Act::FinishSignIn)),
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

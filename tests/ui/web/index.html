@@ -54,6 +54,10 @@
   function log(s) { out.textContent += s + '\n'; }
   const field = document.getElementById('field');
   field.addEventListener('input', () => console.info('chathub:log:field ' + field.value));
+  // What was typed last stays in the profile (as a sign-in's cookies do): `signin` types in a
+  // clean sign-in browser and reads it back in Chathub's.
+  log('saved = ' + localStorage.getItem('chathub-field'));
+  field.addEventListener('input', () => localStorage.setItem('chathub-field', field.value));
   field.addEventListener('compositionupdate', e => console.info('chathub:log:composing ' + e.data));
   const dark = matchMedia('(prefers-color-scheme: dark)');
   const scheme = () => console.info('chathub:log:scheme ' + (dark.matches ? 'dark' : 'light'));

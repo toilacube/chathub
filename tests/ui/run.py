@@ -857,6 +857,20 @@ def run(name: str, lang: str, keep: bool) -> bool:
         expect("[desktop] open https://example.net/after-redirect", "popup that leaves sent to the browser")
         # A Facebook post shared in a Messenger chat.
         expect("[desktop] open https://www.facebook.com/share/v/chathubtest/", "Facebook post sent to the browser")
+    if name == "signin":
+        expect("[chathub] x clean sign-in", "the menu started a clean sign-in for X")
+        # Ended once by the paused pane's button, once by "Finish signing in" in the menu.
+        overs = log.count("[chathub] clean sign-in over")
+        if overs != 2:
+            ok = fail(f"{overs} clean sign-ins ended, not 2 (pane button, then menu)")
+        else:
+            print("ok: the pane's button and the menu each ended a clean sign-in")
+        # The window of the browser without the DevTools pipe went to X's pane.
+        started = log.find("[chathub] x clean sign-in")
+        if started < 0 or "[chathub] x window" not in log[started:]:
+            ok = fail("the clean sign-in's window never reached X's pane")
+        else:
+            print("ok: the clean browser's window showed in X's pane")
     if name == "sleep":
         expect("[chathub] whatsapp asleep", "WhatsApp fell asleep")
         expect("[chathub] x asleep", "X fell asleep")
