@@ -27,6 +27,7 @@ use crate::model::host_of;
 /// The page scripts, in order: the shim first, so badge.js and the page see it.
 const SHIM: &str = include_str!("../inject/notify-shim.js");
 const BADGE: &str = include_str!("../inject/badge.js");
+const DROP: &str = include_str!("../inject/drop.js");
 
 /// Sign-in pages that stay inside a service (as in the model).
 const AUTH_HOSTS: [&str; 3] = [
@@ -1019,7 +1020,7 @@ fn read_loop(
                 wire.send(
                     Some(&sid),
                     "Page.addScriptToEvaluateOnNewDocument",
-                    json!({ "source": format!("{SHIM}\n{BADGE}") }),
+                    json!({ "source": format!("{SHIM}\n{BADGE}\n{DROP}") }),
                 );
                 // Before the page's first script, so it starts in the right scheme.
                 if let Some(dark) = sh.dark {

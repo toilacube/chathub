@@ -17,6 +17,8 @@ Then checks the log, the saved settings, the screenshots, and that no process is
   python3 -I tests/ui/run.py sleep     services fall asleep out of sight and wake when opened
   python3 -I tests/ui/run.py fit       a web page fits its pane at 1.25x (CHATHUB_TEST_SIZE=WxH)
   python3 -I tests/ui/run.py input     clipboard both ways, input method into foot and a web page
+  python3 -I tests/ui/run.py drop      files dragged from the desktop into a web page and a
+                                       desktop app
   python3 -I tests/ui/run.py ime-v1    input method into Electron 22 (Zalo's text-input v1)
   python3 -I tests/ui/run.py zalo      Settings' Zalo CLI card installs zalo-cli, the skills and
                                        the MCP server into a home of the test's own
@@ -733,6 +735,23 @@ def run(name: str, lang: str, keep: bool) -> bool:
             return True
         env["CHATHUB_APP_TELEGRAM"] = app
         env["CHATHUB_DEBUG"] = "1"  # "[comp] surface N: dmabuf DrmFourcc(AR24) ..., read by Rune"
+    if name == "drop":
+        app = gpu_app(tmp, "drop.html")
+        if not app:
+            print("SKIP: no Chromium for the desktop app")
+            shutil.rmtree(tmp, ignore_errors=True)
+            return True
+        env["CHATHUB_APP_TELEGRAM"] = app
+        env["CHATHUB_DEBUG"] = "1"  # the page's log lines ("[web] messenger: got ...")
+        # The script drags files by their full paths, in this run's own directory.
+        files = tmp / "files"
+        files.mkdir()
+        for f, content in [("Ảnh #1 100%.txt", "xin chào"), ("b.txt", "second"), ("quick.txt", "at once"),
+                           ("left.txt", "never dropped"), ("unwanted.txt", "nobody takes this")]:
+            (files / f).write_text(content)
+        text = script.read_text().replace("@FILES@", str(files))
+        script = tmp / "drop.json"
+        script.write_text(text)
     args =[str(BIN), "--realtime", "--script", str(script), "--size", size, "--scale", scale,
             "--fps", fps, "--duration", "auto"]
     if name != "perf":
@@ -1152,7 +1171,7 @@ def run(name: str, lang: str, keep: bool) -> bool:
     # Rune writes a frame every 1/fps s; keep the one at each mark, named after it.
     marks = json.loads(script.read_text()) if name != "perf" else []
     for m in marks:
-        if m["type"] != "mark" or m["name"] == "99-end":
+        if m.get("type") != "mark" or m["name"] == "99-end":
             continue
         frame = out / f"frame_{int(round(m['t'] * 2)):04d}.png"
         if frame.exists():
@@ -1195,6 +1214,30 @@ def run(name: str, lang: str, keep: bool) -> bool:
                 ok = fail(f"{mark}: " + "; ".join(wrong))
             else:
                 print(f"ok: {mark} shows the GPU app's colours in place")
+    if name == "drop":
+        expect("[web] messenger: got Ảnh #1 100%.txt = xin chào", "the page got the file and read it")
+        expect("[web] messenger: got b.txt = second", "and the second one of the same drag")
+        expect("[web] messenger: got quick.txt = at once", "a drop made as soon as the drag came in")
+        got = [line for line in log.splitlines() if line.startswith("[web] messenger: got ")]
+        if len(got) != 3:
+            ok = fail(f"the page got other files than the three dropped on it: {got}")
+        else:
+            print("ok: a drag that left and a drop outside the page's box brought nothing")
+        expect("[web] messenger: files gone", "the page heard the drag leave")
+        expect("[web] messenger: field still here", "the page is still there after a drop it does not take, "
+               "and the pointer and keyboard work in it")
+        for mark, want, what in [("03-app", (0xe0, 0x10, 0x20), "waits for a file"),
+                                 ("04-app-files-over", (0xe0, 0xc0, 0x20), "hears the files over it"),
+                                 ("05-app-got-file", (0x20, 0xc0, 0x40), "got the file and read it")]:
+            shot = out / f"{mark}.png"
+            if not shot.exists():
+                continue
+            w, h, rgb = png_pixels(shot)
+            got = rgb(w // 2, h // 2)
+            if any(abs(g - c) > 8 for g, c in zip(got, want)):
+                ok = fail(f"{mark}: the desktop app is {got}, not {want}")
+            else:
+                print(f"ok: the desktop app {what}")
     for f in out.glob("frame_*.png"):
         f.unlink()
     if keep:

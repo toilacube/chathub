@@ -16,6 +16,7 @@ mod comp;
 mod control;
 mod dbus;
 mod desktop;
+mod filedrag;
 mod i18n;
 mod inbox;
 mod ini;
@@ -1207,6 +1208,35 @@ pub fn content_motion(s: &mut Hub, x: f32, y: f32) {
 
 pub fn content_leave(s: &mut Hub) {
     s.send(Input::Leave);
+}
+
+/// A drag of files from the desktop came over the content area, or went (`paths` is None).
+pub fn content_files_hover(s: &mut Hub, paths: Option<&[PathBuf]>, at: Option<(f32, f32)>) {
+    s.send(Input::Files(match (paths, at) {
+        (Some(paths), Some((x, y))) => filedrag::Event::Enter {
+            paths: paths.to_vec(),
+            x: f64::from(x),
+            y: f64::from(y),
+        },
+        _ => filedrag::Event::Leave,
+    }));
+}
+
+pub fn content_files_move(s: &mut Hub, x: f32, y: f32) {
+    s.send(Input::Files(filedrag::Event::Move {
+        x: f64::from(x),
+        y: f64::from(y),
+    }));
+}
+
+pub fn content_files_drop(s: &mut Hub, paths: &[PathBuf], x: f32, y: f32) {
+    // As a click does: a caption typed next goes to the app that got the files.
+    s.press_at(x, y);
+    s.send(Input::Files(filedrag::Event::Drop {
+        paths: paths.to_vec(),
+        x: f64::from(x),
+        y: f64::from(y),
+    }));
 }
 
 pub fn content_wheel(s: &mut Hub, w: &rune::WheelEvent) {

@@ -38,7 +38,8 @@ How the pieces fit: [docs/architecture.md](docs/architecture.md).
 - Split view with a draggable divider (`Ctrl+\`).
 - Vietnamese and other fcitx5 input methods in every app and page
   (text-input v3, and v1 for Zalo's Electron 22).
-- Clipboard shared with the desktop both ways, text and images.
+- Clipboard shared with the desktop both ways, text and images. Files dragged
+  from a file manager drop into any chat.
 - Sleep for rarely used services. Turn a service off. Do not disturb.
   Light, dark or follow the desktop, for Chathub and every chat in it (web
   pages, and Telegram, Slack and Zalo while their own theme follows the

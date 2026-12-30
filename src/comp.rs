@@ -28,7 +28,9 @@ use smithay::desktop::{
     find_popup_root_surface, get_popup_toplevel_coords,
 };
 use smithay::input::keyboard::{FilterResult, XkbConfig};
-use smithay::input::pointer::{AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, Focus, MotionEvent};
+use smithay::input::pointer::{
+    AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, Focus, GrabStartData, MotionEvent,
+};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::channel::{Channel, Event as ChannelEvent};
@@ -39,7 +41,9 @@ use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_to
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_shm;
-use smithay::reexports::wayland_server::protocol::{wl_buffer, wl_seat, wl_surface::WlSurface};
+use smithay::reexports::wayland_server::protocol::{
+    wl_buffer, wl_data_device_manager::DndAction, wl_seat, wl_surface::WlSurface,
+};
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Transform};
 use smithay::wayland::buffer::BufferHandler;
@@ -51,9 +55,9 @@ use smithay::wayland::compositor::{
 use smithay::wayland::dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf};
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::selection::data_device::{
-    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler, clear_data_device_selection,
-    current_data_device_selection_userdata, request_data_device_client_selection, set_data_device_focus,
-    set_data_device_selection,
+    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler, SourceMetadata,
+    clear_data_device_selection, current_data_device_selection_userdata, request_data_device_client_selection,
+    set_data_device_focus, set_data_device_selection, start_dnd,
 };
 use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
@@ -65,6 +69,7 @@ use smithay::{
     delegate_xdg_decoration, delegate_xdg_shell,
 };
 
+use crate::filedrag;
 use crate::supervisor::{State, Supervisor};
 use crate::web::{self, Browser, WebService};
 
@@ -110,6 +115,8 @@ pub enum Input {
         code: u32,
         pressed: bool,
     },
+    /// Files dragged from the desktop over the content area.
+    Files(filedrag::Event),
     /// Chathub's window gained or lost the keyboard.
     Focus(bool),
     /// The services that should run now (enabled and awake).
@@ -299,6 +306,10 @@ pub struct Hub {
     copied_in: Option<ClientId>,
     /// The desktop's types for that copy, once it came back from the desktop.
     copy_on_desktop: Vec<String>,
+    /// The desktop's drag of files, carried on to the app under it.
+    file_drag: Option<filedrag::Drag>,
+    /// The last such drag's files: an app may read them after the drop.
+    dragged: Vec<u8>,
     text_inputs: crate::textinput::TextInputs,
 }
 
@@ -494,6 +505,8 @@ pub fn run(w: Wiring) {
         app_copy: None,
         copied_in: None,
         copy_on_desktop: Vec::new(),
+        file_drag: None,
+        dragged: Vec::new(),
         text_inputs: Default::default(),
     };
     event_loop
@@ -658,9 +671,19 @@ impl Hub {
         if debug() && !matches!(ev, Input::Motion { .. }) {
             eprintln!("[comp] input {ev:?}");
         }
+        // Files were dropped and the app has yet to say it takes them: the pointer is free again,
+        // but must not carry them along. A press ends the wait.
+        if self.file_drag.as_ref().is_some_and(|d| d.dropped()) {
+            match ev {
+                Input::Motion { .. } | Input::Leave => return,
+                Input::Button { .. } => self.release_files(),
+                _ => {}
+            }
+        }
         let serial = SERIAL_COUNTER.next_serial();
         let time = self.now_ms();
         match ev {
+            Input::Files(ev) => self.files(ev),
             Input::Layout {
                 w,
                 h,
@@ -1198,6 +1221,12 @@ impl Hub {
         self.popups.cleanup();
         if self.app_copy.is_some() {
             self.take_app_copy();
+        }
+        match self.file_drag.as_ref().map(|d| d.step(Instant::now())) {
+            Some(filedrag::Step::Release) => self.release_files(),
+            Some(filedrag::Step::Cancel) => self.cancel_files(),
+            Some(filedrag::Step::Wait) => self.ask_again(),
+            None => {}
         }
 
         let (due, later): (Vec<_>, Vec<_>) = self
@@ -1846,7 +1875,128 @@ impl DataDeviceHandler for Hub {
     }
 }
 impl ClientDndGrabHandler for Hub {}
-impl ServerDndGrabHandler for Hub {}
+impl ServerDndGrabHandler for Hub {
+    /// The app under the drag takes the files, or no longer does. (A drop that waited for this
+    /// goes on the next tick: Smithay holds the offer's lock here.)
+    fn action(&mut self, action: DndAction, _seat: Seat<Self>) {
+        if let Some(d) = self.file_drag.as_mut() {
+            d.taken = !action.is_empty();
+        }
+    }
+
+    fn send(&mut self, _mime_type: String, fd: std::os::fd::OwnedFd, _seat: Seat<Self>) {
+        filedrag::send(self.dragged.clone(), fd);
+    }
+}
+
+/// Files dragged from the desktop: the same files in a drag of this compositor's, which the app
+/// under the pointer hears.
+impl Hub {
+    fn files(&mut self, ev: filedrag::Event) {
+        use filedrag::Event;
+        match ev {
+            Event::Enter { paths, x, y } => self.drag_files(&paths, x, y),
+            Event::Move { x, y } => {
+                if self.file_drag.is_some() {
+                    self.input(Input::Motion { x, y });
+                }
+            }
+            Event::Leave => {
+                if let Some(d) = self.file_drag.as_mut() {
+                    d.leave(Instant::now());
+                }
+            }
+            Event::Drop { paths, x, y } => {
+                if self.file_drag.as_ref().is_none_or(|d| d.dropped()) {
+                    self.drag_files(&paths, x, y);
+                } else {
+                    self.input(Input::Motion { x, y });
+                }
+                if let Some(d) = self.file_drag.as_mut() {
+                    d.drop(Instant::now());
+                }
+            }
+        }
+    }
+
+    fn drag_files(&mut self, paths: &[std::path::PathBuf], x: f64, y: f64) {
+        self.cancel_files();
+        self.dragged = filedrag::uri_list(paths);
+        let (dh, seat) = (self.dh.clone(), self.seat.clone());
+        let start = GrabStartData {
+            focus: None,
+            button: DRAG_BUTTON,
+            location: seat.get_pointer().unwrap().current_location(),
+        };
+        let offer = SourceMetadata {
+            mime_types: vec![filedrag::MIME.into()],
+            dnd_action: DndAction::Copy,
+        };
+        let serial = SERIAL_COUNTER.next_serial();
+        start_dnd(&dh, &seat, self, serial, Some(start), None, offer);
+        self.file_drag = Some(filedrag::Drag::new(Instant::now()));
+        self.input(Input::Motion { x, y });
+    }
+
+    /// A drop that waits: Chromium asks its page whether it takes the files only as the drag
+    /// moves, so it moves on the spot.
+    fn ask_again(&mut self) {
+        if !self.file_drag.as_ref().is_some_and(|d| d.dropped()) {
+            return;
+        }
+        let pointer = self.seat.get_pointer().unwrap();
+        let location = pointer.current_location();
+        let under = self.surface_under(location);
+        let (serial, time) = (SERIAL_COUNTER.next_serial(), self.now_ms());
+        pointer.motion(
+            self,
+            under,
+            &MotionEvent {
+                location,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// Lets go of the files: the app gets them if it takes them, else hears the drag leave.
+    fn release_files(&mut self) {
+        let Some(d) = self.file_drag.take() else {
+            return;
+        };
+        if d.dropped() {
+            eprintln!(
+                "[comp] files dropped: {}",
+                if d.taken { "taken" } else { "no app took them" }
+            );
+        }
+        // Smithay's drag ends on a release with no button left down; the client never sees it.
+        let pointer = self.seat.get_pointer().unwrap();
+        let (serial, time) = (SERIAL_COUNTER.next_serial(), self.now_ms());
+        pointer.button(
+            self,
+            &ButtonEvent {
+                button: DRAG_BUTTON,
+                state: ButtonState::Released,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    fn cancel_files(&mut self) {
+        if self.file_drag.as_ref().is_some_and(|d| !d.dropped()) {
+            // Off the app first, so that the release drops nothing.
+            self.input(Input::Leave);
+        }
+        self.release_files();
+    }
+}
+
+/// BTN_LEFT: the button a drag is held with.
+const DRAG_BUTTON: u32 = 0x110;
 impl OutputHandler for Hub {}
 impl DmabufHandler for Hub {
     fn dmabuf_state(&mut self) -> &mut DmabufState {

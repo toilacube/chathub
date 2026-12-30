@@ -423,6 +423,17 @@ fn content(s: &Hub, p: &Palette) -> El {
             PointerButton::Forward,
         ])
         .on_drag(|s: &mut Hub, d: &mut Drag, tx| crate::content_drag(s, d, tx.button()))
+        // Files from the desktop, for the app under them.
+        .on_drop_hover(|s: &mut Hub, over, tx| {
+            let paths = tx.drag_paths().filter(|_| over);
+            crate::content_files_hover(s, paths, tx.drop_point().map(|p| (p.x, p.y)));
+        })
+        .on_drop_move(|s: &mut Hub, e: PointerEvent, _| crate::content_files_move(s, e.x, e.y))
+        .on_drop_files(|s: &mut Hub, paths, tx| {
+            if let Some(p) = tx.drop_point() {
+                crate::content_files_drop(s, paths, p.x, p.y);
+            }
+        })
         .on_wheel(|s: &mut Hub, w: WheelEvent, _| {
             crate::content_wheel(s, &w);
             true
