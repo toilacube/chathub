@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- The drop scenario's desktop app (a Chromium app window as Telegram): red, yellow while files
+     are over it, green once it got the test's file and could read it. -->
+<meta charset="utf-8">
+<title>Drop target</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #e01020; }
+</style>
+<script>
+  const paint = c => { document.body.style.background = document.documentElement.style.background = c; };
+  addEventListener("dragover", e => e.preventDefault());
+  addEventListener("dragenter", () => paint("#e0c020"));
+  addEventListener("drop", async e => {
+    e.preventDefault();
+    const [f] = e.dataTransfer.files;
+    paint(f && f.name === "Ảnh #1 100%.txt" && await f.text() === "xin chào" ? "#20c040" : "#802090");
+  });
+</script>

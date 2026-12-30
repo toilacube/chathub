@@ -68,6 +68,19 @@
   log('zoom = ' + (document.documentElement.style.zoom || '1'));
   addEventListener('load', () => setTimeout(() => log('viewport ' + innerWidth + 'x' + innerHeight
     + ', dpr ' + devicePixelRatio + ', page height ' + document.scrollingElement.scrollHeight), 500));
+  // The log box takes files, as a chat does; the rest of the page does not. (Heard on the window,
+  // where Chathub's drop.js listens too and must come last.)
+  addEventListener('dragover', e => { if (out.contains(e.target)) e.preventDefault(); });
+  out.addEventListener('dragenter', () => console.info('chathub:log:files over'));
+  out.addEventListener('dragleave', () => console.info('chathub:log:files gone'));
+  out.addEventListener('drop', async e => {
+    e.preventDefault();
+    for (const f of [...e.dataTransfer.files]) {
+      const line = 'got ' + f.name + ' = ' + await f.text();
+      log(line);
+      console.info('chathub:log:' + line);
+    }
+  });
   function notify() {
     const n = new Notification('Lan', { body: 'Tối nay đi ăn không?' });
     n.onclick = () => {

@@ -1,0 +1,19 @@
+[
+  {"t": 7.5, "type": "click", "x": 32, "y": 196},
+  {"t": 11.0, "drop_files": {"paths": ["@FILES@/Ảnh #1 100%.txt", "@FILES@/b.txt"], "at": [800, 150], "hover": 1.0}},
+  {"t": 13.5, "drop_files": {"paths": ["@FILES@/quick.txt"], "at": [800, 150]}},
+  {"t": 15.0, "type": "mark", "name": "01-web-got-files"},
+  {"t": 15.5, "drag_files": {"paths": ["@FILES@/left.txt"], "at": [800, 150]}},
+  {"t": 16.5, "drag_files": "leave"},
+  {"t": 17.5, "drop_files": {"paths": ["@FILES@/unwanted.txt"], "at": [900, 700], "hover": 1.0}},
+  {"t": 20.0, "type": "click", "x": 248, "y": 504},
+  {"t": 20.5, "type": "type", "text": "still here"},
+  {"t": 22.0, "type": "mark", "name": "02-web-after-unwanted"},
+  {"t": 22.5, "type": "click", "x": 32, "y": 142},
+  {"t": 25.0, "type": "mark", "name": "03-app"},
+  {"t": 25.5, "drop_files": {"paths": ["@FILES@/Ảnh #1 100%.txt"], "at": [600, 400], "hover": 1.5}},
+  {"t": 26.5, "type": "mark", "name": "04-app-files-over"},
+  {"t": 29.0, "type": "mark", "name": "05-app-got-file"},
+  {"t": 29.5, "type": "key", "name": "q", "ctrl": true},
+  {"t": 34.0, "type": "mark", "name": "99-end"}
+]

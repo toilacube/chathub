@@ -41,6 +41,7 @@ clients of the compositor (socket chathub-rune-$USER)
 | `src/apps.rs` | Where each desktop app is installed, its arguments, environment and icon |
 | `src/web.rs` | The shared Chromium: profiles, CDP, page scripts, badges, notifications, downloads |
 | `src/clipboard.rs` | The clipboard bridge with the desktop |
+| `src/filedrag.rs` | Files dragged from the desktop onto an app: when to drop, the URI list |
 | `src/textinput.rs` | `zwp_text_input_v3` and `zwp_text_input_v1` |
 | `src/control.rs` | The control socket and the `--start/--stop/--state` client |
 | `src/desktop.rs` | Notifications (`notify-send`) and links (`xdg-open`) |
@@ -54,7 +55,7 @@ clients of the compositor (socket chathub-rune-$USER)
 | `src/clitools.rs` | Settings → Zalo CLI and Slack CLI: finds and installs zalo-cli / slack-cli, their Claude Code skills and MCP servers; asks slack-cli who it is signed in as |
 | `src/inbox/` | The inbox: the `Adapter` trait, one adapter per way of watching (`dbus.rs`, `zalo.rs`, `slack.rs`, the pages' notifications), history and reply through `Actions`, the feed file and `chathub --inbox` (`cli.rs`). See [inbox.md](inbox.md) |
 | `src/agents.rs` | Settings → AI agents: a local WebSocket for DevTools clients, each agent's session carried over Chromium's pipe, what is refused ([agents.md](agents.md)) |
-| `inject/` | Scripts added to every web page: `badge.js` (unread counts), `notify-shim.js` (notifications) |
+| `inject/` | Scripts added to every web page: `badge.js` (unread counts), `notify-shim.js` (notifications), `drop.js` (refuses files where the page does not take them) |
 
 ## The compositor
 
@@ -201,6 +202,16 @@ into its pipe. A copy in an app is read once (its image if it has one, else its
 text, up to 64 MiB) and handed to `wl-copy`; the echo of that copy is ignored.
 If the app that copied quits, restarts or falls asleep, its copy on the desktop
 becomes the compositor's selection, so the other apps can still paste it.
+
+## Files dragged from the desktop
+
+The desktop's drag ends at Chathub's window, where Rune reads its files. The
+compositor starts a drag of its own with them (`text/uri-list`, copy only), so
+the app under the pointer gets an ordinary Wayland drag. An app may take a
+moment to say it takes the files, and Chromium asks its page only as the drag
+moves: a drop made before the answer waits for it, up to a second
+(`src/filedrag.rs`). Dragging out of an app to the desktop is not carried over,
+nor is dragged text.
 
 ## Control socket
 

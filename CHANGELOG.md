@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Files dragged from the desktop (a file manager) drop into the chats: Telegram,
+  Slack, Zalo and the web services. The drag used to end at Chathub's window.
+  A file dropped where a web page does not take it does nothing, instead of
+  opening in a browser window over the chat.
+
 - Right-click a web service → **Sign in without automation**: its page opens
   in its pane in a plain Chromium, one without the DevTools pipe Chathub
   drives the services through, for sign-in pages that turn a driven browser
